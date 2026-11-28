@@ -52,8 +52,8 @@ function phaseTarget(raw: unknown): PhaseTarget {
 export class Store {
   private readonly db: DatabaseSync;
   readonly upgradeCopyPath: string | null;
-  // Only the process that saw the session start has a monotonic origin.
-  private clockOrigin: { sessionId: string; monotonicMs: number } | null = null;
+  // After reopening, we can extend a measured minimum but cannot date events on the original clock.
+  private clockOrigin: { sessionId: string; monotonicMs: number; recoveredMinimumMs?: number } | null = null;
 
   private phaseAnchor: PhaseAnchor | null = null;
 
@@ -64,8 +64,9 @@ export class Store {
       this.upgradeCopyPath = this.upgrade();
       // Only intervals observed in this process can extend the last committed phase totals.
       const active = this.active();
-      if (active?.phase) {
+      if (active) {
         const now = Math.floor(this.monotonicNow());
+        this.clockOrigin = { sessionId: active.id, monotonicMs: now, recoveredMinimumMs: this.recoveredTotal(active) };
         const timer = active.phase === "break" ? this.breakTimer(active, now, new Date()) : undefined;
         this.phaseAnchor = { sessionId: active.id, sequence: active.phaseSequence, at: now, timer };
         if (timer?.overdueOnOpen) this.expireBreak();
@@ -170,8 +171,20 @@ export class Store {
   }
 
   private elapsed(sessionId: string, now = this.monotonicNow()): number | null {
-    if (this.clockOrigin?.sessionId !== sessionId) return null;
+    if (this.clockOrigin?.sessionId !== sessionId || this.clockOrigin.recoveredMinimumMs !== undefined) return null;
     return Math.floor(now) - this.clockOrigin.monotonicMs;
+  }
+
+  private recoveredTotal(active: Session): number {
+    // A note can prove the original clock ran past its last phase checkpoint.
+    // Carry only that difference forward alongside all checkpointed phase time.
+    const row = this.db.prepare(`SELECT
+      (SELECT elapsed_ms FROM session_events WHERE session_id = ? AND elapsed_ms IS NOT NULL
+        ORDER BY sequence DESC LIMIT 1) AS lastEvent,
+      (SELECT elapsed_ms FROM session_events WHERE session_id = ? AND elapsed_ms IS NOT NULL
+        AND kind IN (${phaseEventKinds}) ORDER BY sequence DESC LIMIT 1) AS lastPhase`).get(active.id, active.id)!;
+    const beyondCheckpoint = Math.max(0, Number(row.lastEvent ?? 0) - Number(row.lastPhase ?? 0));
+    return active.focusMs + active.breakMs + active.pausedMs + beyondCheckpoint;
   }
 
   sessionEvents(raw: unknown): SessionEventPage {
@@ -231,10 +244,14 @@ export class Store {
     return { deadline: now + Math.max(0, remaining), overdueOnOpen: remaining <= 0 };
   }
 
+  private breakDeadline(active: Session | null, now: number): number | null {
+    return active?.phase === "break" ? this.breakTimer(active, now, new Date()).deadline : null;
+  }
+
   breakRemainingMs(active = this.active()): number | null {
-    if (active?.phase !== "break") return null;
     const now = Math.floor(this.monotonicNow());
-    return Math.max(0, this.breakTimer(active, now, new Date()).deadline - now);
+    const deadline = this.breakDeadline(active, now);
+    return deadline === null ? null : Math.max(0, deadline - now);
   }
 
   private endBreak(active: Session, reason: BreakEndReason, boundary: number, processed: Date): PhaseTotals {
@@ -309,7 +326,15 @@ export class Store {
       }
     }
     const active = this.active();
-    return { active, breakRemainingMs: this.breakRemainingMs(active), notes };
+    const now = Math.floor(this.monotonicNow());
+    const deadline = this.breakDeadline(active, now);
+    const origin = this.clockOrigin;
+    const clock = active && origin?.sessionId === active.id ? {
+      ...this.phaseTotals(active, Math.min(now, deadline ?? now)),
+      totalMs: (origin.recoveredMinimumMs ?? 0) + now - origin.monotonicMs,
+      partial: origin.recoveredMinimumMs !== undefined,
+    } : null;
+    return { active, clock, breakRemainingMs: deadline === null ? null : Math.max(0, deadline - now), notes };
   }
 
   start(rawTitle: unknown): void {

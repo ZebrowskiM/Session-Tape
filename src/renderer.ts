@@ -17,6 +17,11 @@ const breakForm = element<HTMLFormElement>("break-form");
 const breakLength = element<HTMLSelectElement>("break-length");
 const customMinutes = element<HTMLInputElement>("break-minutes");
 const countdown = element("countdown");
+const focusTime = element("focus-time");
+const breakTime = element("break-time");
+const pausedTime = element("paused-time");
+const totalTime = element("total-time");
+const clockNote = element("clock-note");
 const finishButton = element<HTMLButtonElement>("finish");
 const clearDraft = element<HTMLButtonElement>("clear-draft");
 const notice = element("status");
@@ -29,7 +34,7 @@ let editSaving = false;
 let reading = 0;
 let saving = false;
 let notesPending = true;
-let countdownInterval: number | undefined;
+let clockInterval: number | undefined;
 
 document.body.classList.toggle("panel", panel);
 element("heading").textContent = panel ? "Quick note" : "Session archive";
@@ -51,17 +56,35 @@ function controls(): void {
   if (orphan) showStatus("The original session is closed. Copy this draft or clear it to continue.", true);
 }
 
-function showCountdown(remaining: number | null): void {
-  window.clearInterval(countdownInterval);
+function setDuration(node: HTMLElement, ms: number | null, roundUp = false): void {
+  let value = "—";
+  if (ms !== null) {
+    const seconds = roundUp ? Math.ceil(ms / 1000) : Math.floor(ms / 1000);
+    const minutes = Math.floor(seconds / 60);
+    const pad = (n: number) => String(n).padStart(2, "0");
+    value = minutes >= 60 ? `${Math.floor(minutes / 60)}:${pad(minutes % 60)}:${pad(seconds % 60)}`
+      : `${minutes}:${pad(seconds % 60)}`;
+  }
+  if (node.textContent !== value) node.textContent = value;
+}
+
+function showClocks({ active: session, clock, breakRemainingMs: remaining }: import("./contracts").Snapshot): void {
+  window.clearInterval(clockInterval);
   countdown.hidden = remaining === null;
-  if (remaining === null) return;
-  const deadline = performance.now() + remaining;
+  clockNote.hidden = !clock?.partial;
+  if (!session) return;
+  const sampledAt = performance.now();
   const tick = () => {
-    const seconds = Math.max(0, Math.ceil((deadline - performance.now()) / 1000));
-    countdown.textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+    const delta = performance.now() - sampledAt;
+    const phase = session.phase;
+    setDuration(focusTime, clock && phase ? clock.focusMs + (phase === "focus" ? delta : 0) : null);
+    setDuration(pausedTime, clock && phase ? clock.pausedMs + (phase === "paused" ? delta : 0) : null);
+    setDuration(breakTime, clock && phase ? clock.breakMs + (phase === "break" ? Math.min(delta, remaining ?? 0) : 0) : null);
+    setDuration(totalTime, clock ? clock.totalMs + delta : null);
+    if (remaining !== null) setDuration(countdown, Math.max(0, remaining - delta), true);
   };
   tick();
-  countdownInterval = window.setInterval(tick, 250);
+  if (clock || remaining !== null) clockInterval = window.setInterval(tick, 250);
 }
 
 async function refresh(phaseOnly = false): Promise<void> {
@@ -79,7 +102,7 @@ async function refresh(phaseOnly = false): Promise<void> {
     startForm.hidden = Boolean(active);
     element("session").hidden = !active;
     element("session-name").textContent = active?.title ?? "";
-    showCountdown(result.value.breakRemainingMs);
+    showClocks(result.value);
     breakForm.hidden = active?.phase !== "focus";
     if (active) {
       const labels = { focus: "Focus", paused: "Paused", break: "Break" };
@@ -302,5 +325,9 @@ bodyField.addEventListener("keydown", event => {
 element("switch").addEventListener("click", () => { void apply(api.show(panel ? "archive" : "panel")); });
 searchField.addEventListener("input", () => void refresh());
 const unsubscribe = api.onChange(phaseOnly => void refresh(phaseOnly));
-window.addEventListener("pagehide", unsubscribe, { once: true });
+document.addEventListener("visibilitychange", () => { if (!document.hidden) void refresh(true); });
+window.addEventListener("pagehide", () => {
+  window.clearInterval(clockInterval);
+  unsubscribe();
+}, { once: true });
 void refresh();

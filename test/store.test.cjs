@@ -476,7 +476,7 @@ test("retry after process death between note commit and acknowledgement keeps th
   if (process.platform === "win32") assert.notEqual(crash.status, 0);
   else assert.equal(crash.signal, "SIGKILL", crash.stderr);
 
-  const reopened = new Store(path);
+  const reopened = new Store(path, () => 100);
   try {
     const archive = reopened.snapshot("");
     const events = reopened.sessionEvents({ sessionId }).events;
@@ -575,9 +575,14 @@ test("a migrated active session accepts live notes without inventing a clock ori
       .run(oldNoteId, openId, "Original entry.", startedAt);
   } finally { legacy.close(); }
 
-  const db = new Store(path);
+  let now = 100;
+  const db = new Store(path, () => now);
   try {
-    assert.equal(db.snapshot("").active.id, openId);
+    now += 2500;
+    const snapshot = db.snapshot("");
+    assert.equal(snapshot.active.id, openId);
+    assert.equal(snapshot.active.phase, null);
+    assert.deepEqual(snapshot.clock, { focusMs: 0, pausedMs: 0, breakMs: 0, totalMs: 2500, partial: true });
     const closed = db.sessionEvents({ sessionId: closedId }).events;
     const history = db.sessionEvents({ sessionId: openId }).events;
     assert.deepEqual(history.map(e => [e.sequence, e.kind, e.occurredAt]), [

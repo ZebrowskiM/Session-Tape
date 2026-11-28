@@ -24,7 +24,11 @@ The first setup and Electron runtime download need internet access. After instal
 
 Use **Pause** or **Resume focus** in either window. During focus, choose 5, 10, 15 or a custom number of whole minutes and select **Start break**. Both windows show the countdown. **End early** returns to focus immediately. If the app stays open, expiry returns to focus at the scheduled boundary. **Finish session** in the archive closes an active break and ends the session.
 
+Both windows show live **Focus**, **Break**, **Paused**, and **Total elapsed** clocks. Total elapsed advances across all phases. During a break, **Break** counts time spent on breaks so far, while the countdown shows time left on the current break.
+
 Notes and edits carry the phase in which you saved them. Each phase change checkpoints measured focus, break and pause time. A break end records its reason, its effective time and the time the app processed it. Reopening before the deadline restores the remaining countdown. Reopening after the deadline records the overdue break and leaves the session paused until you resume. Time while the app was closed is excluded from the measured totals.
+
+After reopening, the clocks show measured minimums. Total elapsed includes the saved phase times and any additional time the last timestamped event measured beyond its phase checkpoint. A dash means the archive has no measurement for that phase.
 
 Draft text stays in the editing window until saved. Closing the window discards that unsaved text. The archive shows the newest 100 matching notes. Search uses literal substrings and SQLite’s built-in case folding. The compact panel requests always-on-top on Windows, macOS and Linux X11. The archive contains the same editor on Wayland.
 
@@ -83,7 +87,7 @@ The goal is a reviewable record of human judgment, not an AI detector. Start wit
    - **Optional signing:** Later, add a detached digital signature over the finished bundle. Keep the private key out of the export and verify offline against a public key the recipient trusts independently of the bundle. A key shipped alongside the export is not by itself a trust source. Label untrusted keys separately from invalid signatures.
    - **What this does not prove:** Files remain editable, and a matching digest or valid signature does not prove who wrote a note, that the review happened, that the report is complete, or whether AI was used. An optional [trusted timestamp](https://www.rfc-editor.org/rfc/rfc3161.html) could establish that the bundle existed by a certain time, not when individual entries were made.
 
-Live session totals, [portable backups](https://github.com/ZebrowskiM/Session-Tape/issues/13), and cross-platform packaging remain on the roadmap.
+[Portable backups](https://github.com/ZebrowskiM/Session-Tape/issues/13) and cross-platform packaging remain on the roadmap.
 
 ## License
 

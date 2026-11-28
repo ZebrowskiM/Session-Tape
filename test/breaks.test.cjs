@@ -176,3 +176,53 @@ for (const finishFirst of [true, false]) {
     assert.deepEqual(s.events().at(-1).payload, { focusMs: 0, breakMs: 300000, pausedMs: 0 });
   });
 }
+
+test("live clocks sample the active phase and stop break time at its effective deadline", t => {
+  const s = setup(t);
+  const snapshot = () => s.db.snapshot("");
+  s.setTime(1100);
+  assert.deepEqual(snapshot().clock, { focusMs: 1100, breakMs: 0, pausedMs: 0, totalMs: 1100, partial: false });
+  s.db.changePhase({ ...s.target(), phase: "paused" });
+  s.setTime(3400, 100); // Display and storage both follow monotonic time through wall-clock rollback.
+  assert.deepEqual(snapshot().clock, { focusMs: 1100, breakMs: 0, pausedMs: 2300, totalMs: 3400, partial: false });
+  s.db.changePhase({ ...s.target(), phase: "focus" });
+  s.start();
+  s.setTime(13400);
+  const during = snapshot();
+  assert.equal(during.breakRemainingMs, 50000);
+  assert.deepEqual(during.clock, { focusMs: 1100, breakMs: 10000, pausedMs: 2300, totalMs: 13400, partial: false });
+  const before = s.events();
+  s.setTime(65400);
+  const due = snapshot();
+  assert.equal(due.breakRemainingMs, 0);
+  assert.deepEqual(due.clock, { focusMs: 1100, breakMs: 60000, pausedMs: 2300, totalMs: 65400, partial: false });
+  assert.deepEqual(s.events(), before);
+  s.db.expireBreak();
+  const resumed = snapshot();
+  assert.equal(resumed.active.phase, "focus");
+  assert.deepEqual(resumed.clock, { ...due.clock, focusMs: 3100 });
+  s.db.finish(s.sessionId);
+  assert.equal(snapshot().clock, null);
+  s.db.start("Next review");
+  assert.deepEqual(snapshot().clock, { focusMs: 0, breakMs: 0, pausedMs: 0, totalMs: 0, partial: false });
+});
+
+test("a reopened total uses the last timed note without assigning its offset to a phase", t => {
+  const s = setup(t);
+  s.setTime(2000);
+  s.db.changePhase({ ...s.target(), phase: "paused" });
+  s.setTime(9000);
+  s.db.addNote({ id: randomUUID(), sessionId: s.sessionId, body: "Checked during pause." });
+  s.setTime(86400000);
+  s.reopen();
+  assert.deepEqual(s.db.snapshot("").clock, { focusMs: 2000, breakMs: 0, pausedMs: 0, totalMs: 9000, partial: true });
+  s.setTime(86403000);
+  assert.deepEqual(s.db.snapshot("").clock, { focusMs: 2000, breakMs: 0, pausedMs: 3000, totalMs: 12000, partial: true });
+  s.db.changePhase({ ...s.target(), phase: "focus" });
+  assert.equal(s.events().at(-1).elapsedMs, null);
+  s.setTime(86415000);
+  s.db.changePhase({ ...s.target(), phase: "paused" });
+  s.reopen();
+  // A second restart retains both the original note offset and later checkpointed time.
+  assert.deepEqual(s.db.snapshot("").clock, { focusMs: 14000, breakMs: 0, pausedMs: 3000, totalMs: 24000, partial: true });
+});

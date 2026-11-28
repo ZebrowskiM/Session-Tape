@@ -5,6 +5,11 @@ export interface PhaseTotals {
   breakMs: number;
 }
 
+export interface SessionClock extends PhaseTotals {
+  totalMs: number;
+  partial: boolean;
+}
+
 export interface PhaseTarget {
   sessionId: string;
   expectedSequence: number;
@@ -46,6 +51,7 @@ export interface NoteVersion {
 
 export interface Snapshot {
   active: Session | null;
+  clock: SessionClock | null;
   breakRemainingMs: number | null;
   notes: Note[];
 }
