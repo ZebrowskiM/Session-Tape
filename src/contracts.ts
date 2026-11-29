@@ -57,11 +57,13 @@ export interface Snapshot {
   notes: Note[];
   archivePage?: {
     page: number; pages: number; total: number;
+    sessions: { id: string; title: string; startedAt: string }[];
   };
 }
 
 export interface ArchiveQuery {
   search: string;
+  sessionId?: string | null;
   page: number;
   pageSize: number;
 }

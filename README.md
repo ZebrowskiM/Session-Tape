@@ -38,7 +38,7 @@ Each note can hold one image up to 20 MiB and 32 megapixels. Check the preview, 
 
 ### Find notes
 
-The archive starts at **10 notes per page**, newest first. Set **Notes per page** to 10, 20, 50, or 100. Previous and Next appear when the matching notes fill more than one page. Search matches text in notes, captions, and session titles.
+The archive starts at **10 notes per page**, newest first. **Session** restricts results to one recording and works together with the search box. Set **Notes per page** to 10, 20, 50, or 100. Previous and Next appear when the matching notes fill more than one page. Search matches text in notes, captions, and session titles.
 
 The compact panel requests always-on-top on Windows, macOS and Linux X11. The archive contains the same editor on Wayland.
 

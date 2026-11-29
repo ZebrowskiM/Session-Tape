@@ -11,6 +11,7 @@ const noteForm = element<HTMLFormElement>("note-form");
 const titleField = element<HTMLInputElement>("title");
 const bodyField = element<HTMLTextAreaElement>("note");
 const searchField = element<HTMLInputElement>("search");
+const sessionFilter = element<HTMLSelectElement>("session-filter");
 const sizeField = element<HTMLSelectElement>("page-size");
 const prevPage = element<HTMLButtonElement>("prev-page");
 const nextPage = element<HTMLButtonElement>("next-page");
@@ -162,7 +163,7 @@ async function refresh(phaseOnly = false): Promise<void> {
   if (!phaseOnly) notesPending = true;
   const generation = ++reading;
   try {
-    const result = await api.snapshot(panel ? "" : { search: searchField.value,
+    const result = await api.snapshot(panel ? "" : { search: searchField.value, sessionId: sessionFilter.value || null,
       page: pageNumber, pageSize: Number(sizeField.value) });
     if (generation !== reading) return;
     if (!result.ok) { showStatus(result.error, true); return; }
@@ -186,6 +187,10 @@ async function refresh(phaseOnly = false): Promise<void> {
     notesPending = false;
     const page = result.value.archivePage!;
     pageNumber = page.page;
+    const selected = sessionFilter.value;
+    sessionFilter.replaceChildren(new Option("All sessions", ""), ...page.sessions.map(s =>
+      new Option(s.title + " · " + new Date(s.startedAt).toLocaleString(), s.id)));
+    sessionFilter.value = selected;
     element("pages").hidden = page.pages <= 1;
     element("page-count").textContent = `Page ${page.page} of ${page.pages} · ${page.total} notes`;
     prevPage.disabled = page.page <= 1;
@@ -304,7 +309,7 @@ async function refresh(phaseOnly = false): Promise<void> {
     list.replaceChildren(...cards);
     const empty = element("empty");
     empty.hidden = cards.length !== 0;
-    empty.textContent = searchField.value.trim() ? "No matching notes." : "Saved notes will appear here.";
+    empty.textContent = searchField.value.trim() || selected ? "No matching notes." : "Saved notes will appear here.";
   } catch {
     if (generation === reading) showStatus("Could not load the archive. Reopen the window to retry.", true);
   }
@@ -418,6 +423,7 @@ bodyField.addEventListener("keydown", event => {
 element("switch").addEventListener("click", () => { void apply(api.show(panel ? "archive" : "panel")); });
 function resetPage(): void { pageNumber = 1; void refresh(); }
 searchField.addEventListener("input", resetPage);
+sessionFilter.addEventListener("change", resetPage);
 sizeField.addEventListener("change", resetPage);
 function turnPage(direction: number): void {
   prevPage.disabled = nextPage.disabled = true;

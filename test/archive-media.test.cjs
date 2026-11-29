@@ -138,3 +138,26 @@ test("archive pages cover all matches beyond 100 notes and respect exact boundar
     assert.throws(() => db.snapshot({ ...query, pageSize: 200 }), /Invalid archive page/);
   } finally { db.close(); }
 });
+
+test("the session filter scopes both text search and page counts to a recording ID", t => {
+  const db = new Store(profile(t));
+  try {
+    const sessions = [];
+    for (const count of [12, 3]) {
+      db.start("Same title");
+      const sessionId = db.snapshot("").active.id;
+      sessions.push(sessionId);
+      for (let n = 1; n <= count; n++) db.addNote({ id: randomUUID(), sessionId, body: "Line " + n });
+      db.finish(sessionId);
+    }
+    const query = { search: "line", page: 1, pageSize: 10 };
+    const all = db.snapshot(query);
+    assert.equal(all.archivePage.total, 15);
+    assert.deepEqual(all.archivePage.sessions.map(s => s.id), sessions.toReversed());
+    const selected = db.snapshot({ ...query, sessionId: sessions[0], page: 2 });
+    assert.deepEqual([selected.archivePage.total, selected.archivePage.pages], [12, 2]);
+    assert.deepEqual(selected.notes.map(n => [n.sessionId, n.body]), [[sessions[0], "Line 2"], [sessions[0], "Line 1"]]);
+    assert.equal(db.snapshot({ ...query, search: "line 12", sessionId: sessions[1] }).archivePage.total, 0);
+    assert.equal(db.snapshot({ ...query, search: "line 12", sessionId: null }).archivePage.total, 1);
+  } finally { db.close(); }
+});

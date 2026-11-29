@@ -307,20 +307,25 @@ export class Store {
     const { page, pageSize } = options;
     if (typeof page !== "number" || !Number.isSafeInteger(page) || page < 1 ||
         typeof pageSize !== "number" || ![10, 20, 50, 100].includes(pageSize)) throw new InputError("Invalid archive page.");
-    return this.transaction("read", () => this.readSnapshot(query, { page, pageSize }));
+    const sessionId = options.sessionId == null ? null : uuid(options.sessionId);
+    return this.transaction("read", () => this.readSnapshot(query, { page, pageSize, sessionId }));
   }
 
   private readSnapshot(query: string, options?: Omit<ArchiveQuery, "search">): Snapshot {
-    const conditions = `WHERE instr(lower(n.body), lower(?)) > 0 OR instr(lower(s.title), lower(?)) > 0`;
+    const conditions = `WHERE (instr(lower(n.body), lower(?)) > 0 OR instr(lower(s.title), lower(?)) > 0)` +
+      (options?.sessionId ? " AND n.session_id = ?" : "");
+    const params = options?.sessionId ? [query, query, options.sessionId] : [query, query];
     let archivePage: Snapshot["archivePage"];
     let offset = 0;
     if (options) {
       const total = Number(this.db.prepare(`SELECT count(*) AS n FROM notes n JOIN sessions s ON s.id = n.session_id
-        ${conditions}`).get(query, query)!.n);
+        ${conditions}`).get(...params)!.n);
       const pages = Math.max(1, Math.ceil(total / options.pageSize));
       const page = Math.min(options.page, pages);
       offset = (page - 1) * options.pageSize;
-      archivePage = { total, page, pages };
+      const sessions = this.db.prepare("SELECT id, title, started_at AS startedAt FROM sessions ORDER BY rowid DESC")
+        .all() as unknown as { id: string; title: string; startedAt: string }[];
+      archivePage = { total, page, pages, sessions };
     }
     const rows = this.db.prepare(`
       SELECT n.id, i.id AS imageId, n.session_id AS sessionId, s.title AS sessionTitle, n.body,
@@ -328,7 +333,7 @@ export class Store {
       FROM notes n JOIN sessions s ON s.id = n.session_id
       LEFT JOIN note_images i ON i.note_id = n.id
       ${conditions} ORDER BY n.rowid DESC LIMIT ? OFFSET ?
-    `).all(query, query, options?.pageSize ?? 100, offset);
+    `).all(...params, options?.pageSize ?? 100, offset);
     const notes = rows as unknown as Note[];
     if (notes.length) {
       const placeholders = notes.map(() => "?").join(", ");
