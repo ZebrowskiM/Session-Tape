@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, protocol, session } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, powerMonitor, protocol, session } from "electron";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Reply, View } from "./contracts";
@@ -11,6 +11,7 @@ protocol.registerSchemesAsPrivileged([{ scheme: "note-image", privileges: { stan
 let store: Store | undefined;
 let breakTimeout: NodeJS.Timeout | undefined;
 let checkpointTimer: NodeJS.Timeout | undefined;
+let wakeRetry: NodeJS.Timeout | undefined;
 const page = join(__dirname, "../ui/index.html");
 let miniPanel = false;
 let panelSize = { width: 390, height: 540 };
@@ -89,6 +90,17 @@ function scheduleBreak(db: Store): void {
   breakTimeout = setTimeout(expire, Math.min(remaining, 2_147_483_647));
 }
 
+function handleWake(db: Store): void {
+  clearTimeout(wakeRetry);
+  try {
+    if (db.wake()) notifyWindows(true);
+    scheduleBreak(db);
+  } catch (error) {
+    console.error("Could not save the wake observation. Retrying.", error);
+    wakeRetry = setTimeout(() => handleWake(db), 1000);
+  }
+}
+
 function register<T>(channel: string, run: (payload: unknown, win: BrowserWindow) => T | Promise<T>, changes?: "archive" | "phase"): void {
   ipcMain.handle(channel, async (event, payload: unknown): Promise<Reply<T>> => {
     const trusted = [...windows.entries()].find(([view, win]) =>
@@ -117,6 +129,17 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(() => {
     const db = new Store(join(app.getPath("userData"), "session-tape.sqlite"));
     store = db;
+    powerMonitor.on("suspend", () => {
+      clearTimeout(breakTimeout);
+      clearTimeout(wakeRetry);
+      try {
+        db.suspend();
+      } catch (error) {
+        console.error("Could not save the suspend checkpoint. It will be retried on wake.", error);
+      }
+      notifyWindows(true);
+    });
+    powerMonitor.on("resume", () => handleWake(db));
     checkpointTimer = setInterval(() => checkpoint("heartbeat"), 15_000);
     protocol.handle("note-image", request => {
       const match = /^note-image:\/\/saved\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/(thumb|full)$/.exec(request.url);
@@ -178,6 +201,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on("window-all-closed", () => app.quit());
   app.on("will-quit", () => {
     clearTimeout(breakTimeout);
+    clearTimeout(wakeRetry);
     clearInterval(checkpointTimer);
     checkpoint("quit");
     store?.close();

@@ -9,11 +9,11 @@ const { Store } = require("../dist/store.js");
 
 const epoch = Date.UTC(2026, 0, 1);
 
-function setup(t) {
+function setup(t, wallStart = epoch) {
   const dir = mkdtempSync(join(tmpdir(), "session-tape-break-"));
   const path = join(dir, "archive.sqlite");
   let mono = 0;
-  t.mock.timers.enable({ apis: ["Date"], now: epoch });
+  t.mock.timers.enable({ apis: ["Date"], now: wallStart });
   const clock = () => mono;
   let db = new Store(path, clock);
   t.after(() => {
@@ -27,7 +27,7 @@ function setup(t) {
     get db() { return db; }, path, sessionId, target,
     events: () => db.sessionEvents({ sessionId }).events,
     start: (minutes = 1) => db.startBreak({ ...target(), minutes }),
-    setTime(time, wall = time) { mono = time; t.mock.timers.setTime(epoch + wall); },
+    setTime(time, wall = time) { mono = time; t.mock.timers.setTime(wallStart + wall); },
     reopen() { db.close(); db = new Store(path, clock); },
   };
 }
@@ -302,7 +302,7 @@ test("upgrading a v7 active archive starts its checkpoints with measured evidenc
   s.setTime(9000);
   s.db.addNote({ id: randomUUID(), sessionId: s.sessionId, body: "Flag preserved." });
   const old = new DatabaseSync(s.path);
-  try { old.exec("DROP TABLE session_checkpoints; PRAGMA user_version = 7"); } finally { old.close(); }
+  try { old.exec("DROP INDEX session_sleep_gaps; DROP TABLE session_checkpoints; PRAGMA user_version = 7"); } finally { old.close(); }
   s.setTime(90000);
   s.reopen();
   const copy = new DatabaseSync(s.db.upgradeCopyPath, { readOnly: true });
@@ -328,4 +328,186 @@ test("finishing from a second connection keeps the first connection's committed 
     assert.deepEqual(s.events().at(-1).payload, { focusMs: 15000, pausedMs: 0, breakMs: 0 });
     assert.equal(s.db.snapshot("").active, null);
   } finally { other.close(); }
+});
+
+const minute = 60000;
+for (const ticksDuringSleep of [false, true]) {
+  test(`09:00–09:30 split when the monotonic clock ${ticksDuringSleep ? "continues" : "stops"} during sleep`, t => {
+    const day = Date.parse("2026-01-01T09:00:00Z");
+    const s = setup(t, day);
+    s.setTime(10 * minute);
+    s.start(5);
+    s.setTime(12 * minute);
+    s.db.suspend();
+    const wake = (ticksDuringSleep ? 25 : 12) * minute;
+    s.setTime(wake, 25 * minute);
+    s.db.suspend();
+    s.db.checkpoint("heartbeat");
+    s.db.checkpoint("quit");
+    assert.equal(s.db.expireBreak(), false);
+    const frozen = s.db.snapshot("").clock;
+    assert.equal(frozen.frozen, true);
+    assert.equal(frozen.totalMs, 12 * minute);
+    assert.equal(frozen.breakMs, 2 * minute);
+    assert.equal(s.db.wake(), true);
+    assert.equal(s.db.wake(), false);
+    let snapshot = s.db.snapshot("");
+    assert.equal(snapshot.active.phase, "paused");
+    assert.equal(snapshot.breakRemainingMs, null);
+    assert.equal(snapshot.clock.totalMs, 25 * minute);
+    const [end, pause] = s.events().slice(-2);
+    assert.equal(end.kind, "break.ended");
+    assert.equal(end.payload.reason, "missed-during-interruption");
+    assert.equal(end.payload.startSequence, 2);
+    assert.equal(end.payload.effectiveAt, "2026-01-01T09:15:00.000Z");
+    assert.equal(end.payload.processedAt, "2026-01-01T09:25:00.000Z");
+    assert.equal(end.elapsedMs, null);
+    assert.equal(pause.kind, "session.paused");
+    assert.deepEqual(pause.payload.interruption, { suspendedAt: "2026-01-01T09:12:00.000Z",
+      observedAgainAt: end.payload.processedAt, observation: "resume", unverifiedMs: 13 * minute });
+    s.setTime(wake + 2 * minute, 27 * minute);
+    s.db.changePhase({ ...s.target(), phase: "focus" });
+    s.setTime(wake + 5 * minute, 30 * minute);
+    snapshot = s.db.snapshot("");
+    const unverified = { knownMs: 13 * minute, unknownIntervals: 0 };
+    const measured = { focusMs: 13 * minute, breakMs: 2 * minute, pausedMs: 2 * minute };
+    assert.deepEqual(snapshot.clock, { ...measured, unverified, totalMs: 30 * minute, partial: true });
+    s.db.finish(s.sessionId);
+    s.reopen();
+    assert.deepEqual(s.events().at(-1).payload, { ...measured, unverified });
+  });
+}
+
+test("reopening a suspended archive consumes the marker once and cancels an unexpired break", t => {
+  const s = setup(t);
+  s.start(5);
+  s.setTime(minute);
+  s.db.suspend();
+  assert.throws(() => s.db.changePhase({ ...s.target(), phase: "focus" }), /after wake recovery/);
+  s.setTime(2 * minute);
+  s.reopen();
+  const events = s.events();
+  const end = events.at(-2);
+  assert.equal(end.payload.reason, "interrupted-by-sleep");
+  assert.equal(end.payload.effectiveAt, new Date(epoch + minute).toISOString());
+  assert.equal(events.at(-1).payload.interruption.observation, "reopen");
+  assert.equal(events.at(-1).payload.interruption.unverifiedMs, minute);
+  assert.equal(s.db.snapshot("").active.phase, "paused");
+  s.reopen();
+  assert.equal(s.db.wake(), false);
+  assert.deepEqual(s.events(), events);
+  assert.equal(s.db.snapshot("").clock.totalMs, 2 * minute);
+});
+
+test("a rollback leaves an unknown gap and a UTC-offset change preserves a known gap", t => {
+  const s = setup(t, Date.parse("2026-11-01T01:50:00-04:00"));
+  // Across the fall-back transition 01:55 EDT to 01:05 EST is ten elapsed minutes.
+  s.setTime(5 * minute);
+  s.db.suspend();
+  s.setTime(5 * minute, 15 * minute);
+  s.db.wake();
+  s.setTime(6 * minute, 16 * minute);
+  s.db.suspend();
+  s.setTime(7 * minute, -4 * minute);
+  s.db.wake();
+  s.db.checkpoint("quit");
+  s.reopen();
+  const gaps = s.events().filter(e => e.payload.interruption).map(e => e.payload.interruption);
+  assert.equal(gaps[0].observedAgainAt, new Date("2026-11-01T01:05:00-05:00").toISOString());
+  assert.deepEqual(gaps.map(g => g.unverifiedMs), [10 * minute, null]);
+  assert.deepEqual(s.db.snapshot("").clock, { focusMs: 5 * minute, breakMs: 0, pausedMs: minute,
+    totalMs: 16 * minute, partial: true, unverified: { knownMs: 10 * minute, unknownIntervals: 1 } });
+});
+
+test("suspend and wake retries preserve the first observations and commit the gap atomically", t => {
+  const s = setup(t);
+  const raw = new DatabaseSync(s.path);
+  try {
+    s.start(1);
+    s.setTime(20000);
+    raw.exec(`CREATE TRIGGER fail_suspend BEFORE UPDATE ON session_checkpoints WHEN new.source='suspend'
+      BEGIN SELECT RAISE(ABORT, 'disk busy'); END`);
+    assert.throws(() => s.db.suspend(), /disk busy/);
+    s.setTime(90000);
+    raw.exec(`DROP TRIGGER fail_suspend;
+      CREATE TRIGGER fail_wake BEFORE INSERT ON session_events WHEN new.kind='session.paused'
+      BEGIN SELECT RAISE(ABORT, 'storage full'); END`);
+    assert.throws(() => s.db.wake(), /storage full/);
+    assert.deepEqual(s.events().map(e => e.kind), ["session.started", "break.started"]);
+    assert.equal(s.db.snapshot("").clock.breakMs, 20000);
+    s.db.checkpoint("heartbeat");
+    raw.exec("DROP TRIGGER fail_wake");
+    s.setTime(93000);
+    assert.equal(s.db.wake(), true);
+    assert.equal(s.db.wake(), false);
+    assert.deepEqual(s.db.snapshot("").clock, { focusMs: 0, breakMs: 20000, pausedMs: 3000,
+      unverified: { knownMs: 70000, unknownIntervals: 0 }, totalMs: 93000, partial: true });
+    assert.equal(s.events().filter(e => e.kind === "break.ended").length, 1);
+  } finally { raw.close(); }
+});
+
+test("a deadline already reached before suspend settles first", t => {
+  const s = setup(t);
+  s.start(1);
+  s.setTime(65000);
+  s.db.suspend();
+  s.setTime(95000);
+  s.db.wake();
+  const ends = s.events().filter(e => e.kind === "break.ended");
+  assert.deepEqual(ends.map(e => e.payload.reason), ["expired"]);
+  assert.deepEqual(s.db.snapshot("").clock, { focusMs: 5000, breakMs: 60000, pausedMs: 0,
+    totalMs: 95000, partial: true, unverified: { knownMs: 30000, unknownIntervals: 0 } });
+});
+
+test("the v8 upgrade preserves a live heartbeat and the verified copy can still open as v8", t => {
+  const s = setup(t);
+  s.setTime(15000);
+  s.db.checkpoint("heartbeat");
+  const raw = new DatabaseSync(s.path);
+  try {
+    raw.exec(`DROP INDEX session_sleep_gaps;
+      ALTER TABLE session_checkpoints RENAME TO newer_checkpoints;
+      CREATE TABLE session_checkpoints (
+        session_id TEXT PRIMARY KEY, phase_sequence INTEGER NOT NULL,
+        observed_at TEXT NOT NULL, source TEXT NOT NULL CHECK(source IN ('transition','heartbeat','quit')),
+        phase_ms INTEGER NOT NULL CHECK(phase_ms >= 0), total_ms INTEGER NOT NULL CHECK(total_ms >= phase_ms),
+        FOREIGN KEY (session_id, phase_sequence) REFERENCES session_events(session_id, sequence) ON DELETE CASCADE
+      ) STRICT;
+      INSERT INTO session_checkpoints SELECT * FROM newer_checkpoints;
+      DROP TABLE newer_checkpoints;
+      PRAGMA user_version = 8;`);
+  } finally { raw.close(); }
+  s.setTime(60000);
+  s.reopen();
+  const copy = new DatabaseSync(s.db.upgradeCopyPath, { readOnly: true });
+  try {
+    assert.equal(copy.prepare("PRAGMA user_version").get().user_version, 8);
+    assert.equal(copy.prepare("SELECT phase_ms FROM session_checkpoints").get().phase_ms, 15000);
+  } finally { copy.close(); }
+  assert.equal(s.db.snapshot("").clock.focusMs, 15000);
+  s.db.suspend();
+  s.setTime(64000);
+  s.db.wake();
+  assert.deepEqual(s.db.snapshot("").clock, { focusMs: 15000, breakMs: 0, pausedMs: 0,
+    totalMs: 19000, partial: true, unverified: { knownMs: 4000, unknownIntervals: 0 } });
+});
+
+test("another suspend during a failed wake keeps the unsettled interval unverified", t => {
+  const s = setup(t);
+  const raw = new DatabaseSync(s.path);
+  try {
+    s.setTime(15000);
+    s.db.suspend();
+    raw.exec(`CREATE TRIGGER fail_pause BEFORE INSERT ON session_events WHEN new.kind='session.paused'
+      BEGIN SELECT RAISE(ABORT, 'disk busy'); END`);
+    s.setTime(30000);
+    assert.throws(() => s.db.wake(), /disk busy/);
+    s.setTime(32000);
+    s.db.suspend();
+    raw.exec("DROP TRIGGER fail_pause");
+    s.setTime(60000);
+    assert.equal(s.db.wake(), true);
+    assert.deepEqual(s.db.snapshot("").clock, { focusMs: 15000, breakMs: 0, pausedMs: 0,
+      totalMs: 60000, partial: true, unverified: { knownMs: 45000, unknownIntervals: 0 } });
+  } finally { raw.close(); }
 });

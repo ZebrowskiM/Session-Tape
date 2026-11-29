@@ -5,7 +5,21 @@ export interface PhaseTotals {
   breakMs: number;
 }
 
+export interface UnverifiedTime {
+  knownMs: number;
+  unknownIntervals: number;
+}
+
+export interface SleepInterruption {
+  suspendedAt: string;
+  observedAgainAt: string;
+  observation: "resume" | "reopen";
+  unverifiedMs: number | null;
+}
+
 export interface SessionClock extends PhaseTotals {
+  unverified?: UnverifiedTime;
+  frozen?: boolean;
   totalMs: number;
   partial: boolean;
 }
@@ -70,16 +84,17 @@ export interface ArchiveQuery {
 
 // Events written before timed breaks have no break total.
 type HistoricalTotals = Omit<PhaseTotals, "breakMs"> & { breakMs?: number };
-export type BreakEndReason = "expired" | "early" | "finish" | "overdue-on-reopen";
+export type BreakEndReason = "expired" | "early" | "finish" | "overdue-on-reopen" | "interrupted-by-sleep" | "missed-during-interruption";
 
 export type SessionEventData =
   | { kind: "session.started"; payload: { title: string } }
-  | { kind: "session.paused" | "session.resumed"; payload: HistoricalTotals }
+  | { kind: "session.paused"; payload: HistoricalTotals & { interruption?: SleepInterruption } }
+  | { kind: "session.resumed"; payload: HistoricalTotals }
   | { kind: "break.started"; payload: PhaseTotals & { durationMs: number; deadlineAt: string } }
   | { kind: "break.ended"; payload: PhaseTotals & {
       startSequence: number; reason: BreakEndReason; effectiveAt: string; processedAt: string;
     } }
-  | { kind: "session.finished"; payload: HistoricalTotals | Record<string, never> }
+  | { kind: "session.finished"; payload: (HistoricalTotals & { unverified?: UnverifiedTime }) | Record<string, never> }
   | { kind: "note.added" | "note.edited"; payload: { noteId: string; body: string; imageId?: string } };
 
 export type SessionEvent = SessionEventData & {
