@@ -67,3 +67,12 @@ button:disabled { opacity: .55; cursor: wait; }
 .panel .session-head { margin-bottom: 9px; }
 .panel .session-head h2 { font-size: 16px; }
 .panel #status { margin-bottom: 0; }
+.window-controls { display: flex; gap: 6px; }
+.panel .window-controls button { padding: 6px 8px; }
+.panel .wordmark span, .mini #heading, .mini #note-form, .mini #break-form { display: none; }
+.mini header, .mini main { padding: 5px 10px; }
+.mini .desk { padding: 6px 8px; }
+.mini .session-head, .mini .phase-controls, .mini .session-clocks { margin: 0 0 3px; }
+.mini .session-head h2 { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.mini .phase-controls button { padding: 2px 8px; }
+.mini #status:empty { display: none; }

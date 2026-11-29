@@ -2,7 +2,7 @@
 
 Session Tape is a local-first desktop notebook for documenting the human decisions behind AI-assisted code, research, and document review. Write down what was suggested, what you checked, and what you decided so someone else can follow your reasoning later.
 
-The archive and quick-note panel share a local SQLite database. Both can save timestamped notes with an image. Timeline replay, linked corrections, and export verification are planned.
+The archive and quick-note panel share a local SQLite database. Both can save timestamped notes with an image. The mini player shows the current session, and the archive supports search, session filters, pagination, and note version history. Timeline replay, linked corrections, and export verification are planned.
 
 ## Run locally
 
@@ -36,11 +36,11 @@ On Windows, press **Win + Shift + S**, mark up the capture in Snipping Tool, and
 
 Each note can hold one image up to 20 MiB and 32 megapixels. Check the preview, add an optional caption, then select **Save note**. The note gets its timestamp when you save. Select the thumbnail in the archive to inspect the full-size image. Unsaved text and images stay in their editing window until you save or close it.
 
-### Find notes
+### Find notes and pop out the session
 
 The archive starts at **10 notes per page**, newest first. **Session** restricts results to one recording and works together with the search box. Set **Notes per page** to 10, 20, 50, or 100. Previous and Next appear when the matching notes fill more than one page. Search matches text in notes, captions, and session titles.
 
-The compact panel requests always-on-top on Windows, macOS and Linux X11. The archive contains the same editor on Wayland.
+Choose **Mini player** to keep the session clocks and pause/resume control in a separate window while the archive is minimized. **Expand panel** brings back the note editor and its draft. The panel requests always-on-top on Windows, macOS, and Linux X11. On Wayland it remains a separate movable window.
 
 ## Example: fictional CSV handoff
 

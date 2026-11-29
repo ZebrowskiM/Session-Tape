@@ -48,6 +48,15 @@ let reading = 0;
 let saving = false;
 let notesPending = true;
 let clockInterval: number | undefined;
+let mini = false;
+function setMini(value: boolean): void {
+  mini = value;
+  document.body.classList.toggle("mini", value);
+  element("mini-mode").textContent = value ? "Expand panel" : "Mini player";
+}
+const unsubscribeMini = api.onMiniChange(setMini);
+if (panel) void api.isMini().then(result => { if (result.ok) setMini(result.value); });
+element("mini-mode").addEventListener("click", () => { void apply(api.show(mini ? "panel" : "mini")); });
 
 document.body.classList.toggle("panel", panel);
 element("heading").textContent = panel ? "Quick note" : "Session archive";
@@ -437,5 +446,6 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) void
 window.addEventListener("pagehide", () => {
   window.clearInterval(clockInterval);
   unsubscribe();
+  unsubscribeMini();
 }, { once: true });
 void refresh();

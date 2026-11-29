@@ -133,6 +133,8 @@ export interface SessionTape {
   finish(sessionId: string): Promise<Reply<void>>;
   addNote(note: NoteInput): Promise<Reply<void>>;
   editNote(note: NoteEditInput): Promise<Reply<void>>;
-  show(view: View): Promise<Reply<void>>;
+  show(view: View | "mini"): Promise<Reply<void>>;
+  isMini(): Promise<Reply<boolean>>;
+  onMiniChange(listener: (mini: boolean) => void): () => void;
   onChange(listener: (phaseOnly: boolean) => void): () => void;
 }

@@ -11,21 +11,34 @@ protocol.registerSchemesAsPrivileged([{ scheme: "note-image", privileges: { stan
 let store: Store | undefined;
 let breakTimeout: NodeJS.Timeout | undefined;
 const page = join(__dirname, "../ui/index.html");
+let miniPanel = false;
+let panelSize = { width: 390, height: 540 };
 
-function showWindow(view: View): BrowserWindow {
+function showWindow(view: View, mini = false): BrowserWindow {
   const existing = windows.get(view);
   if (existing) {
     if (existing.isMinimized()) existing.restore();
+    if (view === "panel" && miniPanel !== mini) {
+      if (mini) {
+        const [width, height] = existing.getSize();
+        panelSize = { width, height };
+      }
+      miniPanel = mini;
+      existing.setMinimumSize(330, mini ? 180 : 320);
+      existing.setSize(mini ? 375 : panelSize.width, mini ? 225 : panelSize.height);
+      existing.webContents.send("window:mini-changed", mini);
+    }
     existing.show();
     existing.focus();
     return existing;
   }
 
   const compact = view === "panel";
+  if (compact) miniPanel = mini;
   const win = new BrowserWindow({
     title: compact ? "Session Tape · Quick note" : "Session Tape",
-    width: compact ? 390 : 880, height: compact ? 390 : 760,
-    minWidth: compact ? 330 : 470, minHeight: compact ? 320 : 480,
+    width: compact ? (mini ? 375 : panelSize.width) : 880, height: compact ? (mini ? 225 : panelSize.height) : 760,
+    minWidth: compact ? 330 : 470, minHeight: compact ? (mini ? 180 : 320) : 480,
     show: false, backgroundColor: "#f5f0e5", autoHideMenuBar: true,
     alwaysOnTop: compact && (process.platform !== "linux" || process.env.XDG_SESSION_TYPE === "x11"),
     webPreferences: {
@@ -128,9 +141,10 @@ if (!app.requestSingleInstanceLock()) {
     }, "archive");
     register("note:edit", note => db.editNote(note), "archive");
     register("window:show", view => {
-      if (view !== "archive" && view !== "panel") throw new InputError("Unknown window.");
-      showWindow(view);
+      if (view !== "archive" && view !== "panel" && view !== "mini") throw new InputError("Unknown window.");
+      showWindow(view === "mini" ? "panel" : view, view === "mini");
     });
+    register("window:is-mini", (_input, win) => win === windows.get("panel") && miniPanel);
     const archive = showWindow("archive");
     const copy = db.upgradeCopyPath;
     if (copy) {
