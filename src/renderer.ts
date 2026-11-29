@@ -11,6 +11,10 @@ const noteForm = element<HTMLFormElement>("note-form");
 const titleField = element<HTMLInputElement>("title");
 const bodyField = element<HTMLTextAreaElement>("note");
 const searchField = element<HTMLInputElement>("search");
+const sizeField = element<HTMLSelectElement>("page-size");
+const prevPage = element<HTMLButtonElement>("prev-page");
+const nextPage = element<HTMLButtonElement>("next-page");
+let pageNumber = 1;
 const saveButton = element<HTMLButtonElement>("save-note");
 const imagePicker = element<HTMLInputElement>("image-file");
 const chooseImage = element<HTMLButtonElement>("choose-image");
@@ -158,7 +162,8 @@ async function refresh(phaseOnly = false): Promise<void> {
   if (!phaseOnly) notesPending = true;
   const generation = ++reading;
   try {
-    const result = await api.snapshot(panel ? "" : searchField.value);
+    const result = await api.snapshot(panel ? "" : { search: searchField.value,
+      page: pageNumber, pageSize: Number(sizeField.value) });
     if (generation !== reading) return;
     if (!result.ok) { showStatus(result.error, true); return; }
     const previous = active;
@@ -179,6 +184,12 @@ async function refresh(phaseOnly = false): Promise<void> {
     controls();
     if (panel || !notesPending) return;
     notesPending = false;
+    const page = result.value.archivePage!;
+    pageNumber = page.page;
+    element("pages").hidden = page.pages <= 1;
+    element("page-count").textContent = `Page ${page.page} of ${page.pages} · ${page.total} notes`;
+    prevPage.disabled = page.page <= 1;
+    nextPage.disabled = page.page >= page.pages;
     const list = element("notes");
     const cards = result.value.notes.map(note => {
       const row = document.createElement("li");
@@ -405,7 +416,16 @@ bodyField.addEventListener("keydown", event => {
   }
 });
 element("switch").addEventListener("click", () => { void apply(api.show(panel ? "archive" : "panel")); });
-searchField.addEventListener("input", () => void refresh());
+function resetPage(): void { pageNumber = 1; void refresh(); }
+searchField.addEventListener("input", resetPage);
+sizeField.addEventListener("change", resetPage);
+function turnPage(direction: number): void {
+  prevPage.disabled = nextPage.disabled = true;
+  pageNumber += direction;
+  void refresh();
+}
+prevPage.addEventListener("click", () => turnPage(-1));
+nextPage.addEventListener("click", () => turnPage(1));
 const unsubscribe = api.onChange(phaseOnly => void refresh(phaseOnly));
 document.addEventListener("visibilitychange", () => { if (!document.hidden) void refresh(true); });
 window.addEventListener("pagehide", () => {

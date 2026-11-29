@@ -55,6 +55,15 @@ export interface Snapshot {
   clock: SessionClock | null;
   breakRemainingMs: number | null;
   notes: Note[];
+  archivePage?: {
+    page: number; pages: number; total: number;
+  };
+}
+
+export interface ArchiveQuery {
+  search: string;
+  page: number;
+  pageSize: number;
 }
 
 // Events written before timed breaks have no break total.
@@ -114,7 +123,7 @@ export type View = "archive" | "panel";
 export interface SessionTape {
   prepareImage(sessionId: string, bytes: Uint8Array): Promise<Reply<{ id: string; preview: string }>>;
   discardImage(id: string): Promise<Reply<void>>;
-  snapshot(query: string): Promise<Reply<Snapshot>>;
+  snapshot(query: string | ArchiveQuery): Promise<Reply<Snapshot>>;
   sessionEvents(query: SessionEventQuery): Promise<Reply<SessionEventPage>>;
   start(title: string): Promise<Reply<void>>;
   changePhase(input: PhaseChange): Promise<Reply<void>>;

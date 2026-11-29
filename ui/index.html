@@ -62,7 +62,15 @@
     <section id="archive" aria-label="Saved notes">
       <div class="archive-head"><h2>Saved notes</h2><label class="sr-only" for="search">Search notes and session titles</label>
       <input id="search" maxlength="200" type="search" placeholder="Search notes and sessions"></div>
+      <div class="archive-filters">
+        <label>Notes per page <select id="page-size"><option>10</option><option>20</option><option>50</option><option>100</option></select></label>
+      </div>
       <ol id="notes"></ol><p id="empty" hidden></p>
+      <nav id="pages" aria-label="Note pages" hidden>
+        <button type="button" id="prev-page" class="quiet" aria-label="Previous page">←</button>
+        <span id="page-count" aria-live="polite"></span>
+        <button type="button" id="next-page" class="quiet" aria-label="Next page">→</button>
+      </nav>
     </section>
   </main>
   <dialog id="image-viewer" aria-label="Attached image"><form method="dialog"><button>Close image</button></form><img id="full-image" alt="Full-size note attachment"></dialog>

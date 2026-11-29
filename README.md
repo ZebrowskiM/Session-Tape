@@ -36,7 +36,9 @@ On Windows, press **Win + Shift + S**, mark up the capture in Snipping Tool, and
 
 Each note can hold one image up to 20 MiB and 32 megapixels. Check the preview, add an optional caption, then select **Save note**. The note gets its timestamp when you save. Select the thumbnail in the archive to inspect the full-size image. Unsaved text and images stay in their editing window until you save or close it.
 
-The archive shows the newest 100 matching notes.
+### Find notes
+
+The archive starts at **10 notes per page**, newest first. Set **Notes per page** to 10, 20, 50, or 100. Previous and Next appear when the matching notes fill more than one page. Search matches text in notes, captions, and session titles.
 
 The compact panel requests always-on-top on Windows, macOS and Linux X11. The archive contains the same editor on Wayland.
 

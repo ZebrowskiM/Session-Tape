@@ -114,3 +114,27 @@ test("v6 notes migrate intact and the verified v6 copy stays readable", t => {
     } finally { copy.close(); }
   } finally { db.close(); }
 });
+
+test("archive pages cover all matches beyond 100 notes and respect exact boundaries", t => {
+  const db = new Store(profile(t));
+  try {
+    db.start("Review");
+    const sessionId = db.snapshot("").active.id;
+    const query = { search: "Line", page: 1, pageSize: 10 };
+    for (let n = 1; n <= 100; n++) db.addNote({ id: randomUUID(), sessionId, body: "Line " + n });
+    assert.deepEqual(db.snapshot(query).archivePage.pages, 10);
+    for (let n = 101; n <= 103; n++) db.addNote({ id: randomUUID(), sessionId, body: "Line " + n });
+    const all = db.snapshot(query);
+    assert.deepEqual([all.archivePage.total, all.archivePage.pages, all.notes[0].body], [103, 11, "Line 103"]);
+    const last = db.snapshot({ ...query, page: 999 });
+    assert.equal(last.archivePage.page, 11);
+    assert.deepEqual(last.notes.map(n => n.body), ["Line 3", "Line 2", "Line 1"]);
+    for (const pageSize of [10, 20, 50, 100]) {
+      assert.equal(db.snapshot({ ...query, pageSize }).notes.length, pageSize);
+    }
+    const empty = db.snapshot({ ...query, search: "absent", page: 3 });
+    assert.deepEqual([empty.notes.length, empty.archivePage.page, empty.archivePage.total], [0, 1, 0]);
+    assert.throws(() => db.snapshot({ ...query, page: 0 }), /Invalid archive page/);
+    assert.throws(() => db.snapshot({ ...query, pageSize: 200 }), /Invalid archive page/);
+  } finally { db.close(); }
+});

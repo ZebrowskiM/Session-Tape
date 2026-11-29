@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import type { BreakEndReason, BreakRequest, Note, NoteVersion, PhaseChange, PhaseTarget, PhaseTotals, Session, SessionEvent, SessionEventData, SessionEventPage, Snapshot } from "./contracts";
+import type { ArchiveQuery, BreakEndReason, BreakRequest, Note, NoteVersion, PhaseChange, PhaseTarget, PhaseTotals, Session, SessionEvent, SessionEventData, SessionEventPage, Snapshot } from "./contracts";
 import { saveMigrationSnapshot } from "./migration-snapshot";
 import { migrateSessionEvents, phaseEventKinds } from "./session-events";
 import type { PreparedImage } from "./note-image";
@@ -301,19 +301,34 @@ export class Store {
   }
 
   snapshot(rawQuery: unknown): Snapshot {
-    const query = textField(rawQuery, "search term", 200, true);
-    return this.transaction("read", () => this.readSnapshot(query));
+    const options = rawQuery && typeof rawQuery === "object" ? rawQuery as Partial<ArchiveQuery> : null;
+    const query = textField(options ? options.search : rawQuery, "search term", 200, true);
+    if (!options) return this.transaction("read", () => this.readSnapshot(query));
+    const { page, pageSize } = options;
+    if (typeof page !== "number" || !Number.isSafeInteger(page) || page < 1 ||
+        typeof pageSize !== "number" || ![10, 20, 50, 100].includes(pageSize)) throw new InputError("Invalid archive page.");
+    return this.transaction("read", () => this.readSnapshot(query, { page, pageSize }));
   }
 
-  private readSnapshot(query: string): Snapshot {
+  private readSnapshot(query: string, options?: Omit<ArchiveQuery, "search">): Snapshot {
+    const conditions = `WHERE instr(lower(n.body), lower(?)) > 0 OR instr(lower(s.title), lower(?)) > 0`;
+    let archivePage: Snapshot["archivePage"];
+    let offset = 0;
+    if (options) {
+      const total = Number(this.db.prepare(`SELECT count(*) AS n FROM notes n JOIN sessions s ON s.id = n.session_id
+        ${conditions}`).get(query, query)!.n);
+      const pages = Math.max(1, Math.ceil(total / options.pageSize));
+      const page = Math.min(options.page, pages);
+      offset = (page - 1) * options.pageSize;
+      archivePage = { total, page, pages };
+    }
     const rows = this.db.prepare(`
       SELECT n.id, i.id AS imageId, n.session_id AS sessionId, s.title AS sessionTitle, n.body,
         n.created_at AS createdAt, COALESCE(n.updated_at, n.created_at) AS updatedAt
       FROM notes n JOIN sessions s ON s.id = n.session_id
       LEFT JOIN note_images i ON i.note_id = n.id
-      WHERE instr(lower(n.body), lower(?)) > 0 OR instr(lower(s.title), lower(?)) > 0
-      ORDER BY n.rowid DESC LIMIT 100
-    `).all(query, query);
+      ${conditions} ORDER BY n.rowid DESC LIMIT ? OFFSET ?
+    `).all(query, query, options?.pageSize ?? 100, offset);
     const notes = rows as unknown as Note[];
     if (notes.length) {
       const placeholders = notes.map(() => "?").join(", ");
@@ -345,7 +360,7 @@ export class Store {
       totalMs: (origin.recoveredMinimumMs ?? 0) + now - origin.monotonicMs,
       partial: origin.recoveredMinimumMs !== undefined,
     } : null;
-    return { active, clock, breakRemainingMs: deadline === null ? null : Math.max(0, deadline - now), notes };
+    return { active, clock, breakRemainingMs: deadline === null ? null : Math.max(0, deadline - now), notes, archivePage };
   }
 
   start(rawTitle: unknown): void {
