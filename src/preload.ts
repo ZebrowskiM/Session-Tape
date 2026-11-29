@@ -2,6 +2,8 @@ import { contextBridge, ipcRenderer } from "electron";
 import type { SessionTape } from "./contracts";
 
 const bridge: SessionTape = {
+  prepareImage: (sessionId, bytes) => ipcRenderer.invoke("image:prepare", { sessionId, bytes }),
+  discardImage: id => ipcRenderer.invoke("image:discard", id),
   snapshot: query => ipcRenderer.invoke("archive:snapshot", query),
   sessionEvents: query => ipcRenderer.invoke("session:events", query),
   start: title => ipcRenderer.invoke("session:start", title),

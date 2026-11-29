@@ -2,7 +2,7 @@
 
 Session Tape is a local-first desktop notebook for documenting the human decisions behind AI-assisted code, research, and document review. Write down what was suggested, what you checked, and what you decided so someone else can follow your reasoning later.
 
-**Available now:** focus, pause and timed breaks in both windows, named sessions, timestamped notes from the archive or compact panel, searchable notes, and timestamped version history. Both windows use the same local SQLite database. Timeline replay, linked corrections, and export verification are planned.
+The archive and quick-note panel share a local SQLite database. Both can save timestamped notes with an image. Timeline replay, linked corrections, and export verification are planned.
 
 ## Run locally
 
@@ -30,7 +30,15 @@ Notes and edits carry the phase in which you saved them. Each phase change check
 
 After reopening, the clocks show measured minimums. Total elapsed includes the saved phase times and any additional time the last timestamped event measured beyond its phase checkpoint. A dash means the archive has no measurement for that phase.
 
-Draft text stays in the editing window until saved. Closing the window discards that unsaved text. The archive shows the newest 100 matching notes. Search uses literal substrings and SQLite’s built-in case folding. The compact panel requests always-on-top on Windows, macOS and Linux X11. The archive contains the same editor on Wayland.
+### Save a screenshot with a note
+
+On Windows, press **Win + Shift + S**, mark up the capture in Snipping Tool, and copy the finished image. Paste into the note field with **Ctrl+V**. On macOS, **Control + Shift + Command + 4** copies a selection for **Cmd+V**. On Linux, copy a selection using the desktop screenshot tool. You can also use **Attach image** to choose a saved PNG or JPEG.
+
+Each note can hold one image up to 20 MiB and 32 megapixels. Check the preview, add an optional caption, then select **Save note**. The note gets its timestamp when you save. Select the thumbnail in the archive to inspect the full-size image. Unsaved text and images stay in their editing window until you save or close it.
+
+The archive shows the newest 100 matching notes.
+
+The compact panel requests always-on-top on Windows, macOS and Linux X11. The archive contains the same editor on Wayland.
 
 ## Example: fictional CSV handoff
 
@@ -66,7 +74,7 @@ For a `break.ended` event, `elapsedMs` locates the effective boundary on the ses
 
 ### Recover an archive after an upgrade failure
 
-Before changing an existing archive, Session Tape saves a verified copy beside the live database. The filename includes the source schema version, from `session-tape.sqlite.before-v1-upgrade.sqlite` through `session-tape.sqlite.before-v5-upgrade.sqlite`. The copy includes committed changes in SQLite’s write-ahead log. The app holds the SQLite write lock during copying, verification, and migration so another writer cannot change the archive between those steps. Large archives can take longer to open.
+Before changing an existing archive, Session Tape saves a verified copy beside the live database. The filename includes the source schema version, from `session-tape.sqlite.before-v1-upgrade.sqlite` through `session-tape.sqlite.before-v6-upgrade.sqlite`. The copy includes committed changes in SQLite’s write-ahead log. The app holds the SQLite write lock during copying, verification, and migration so another writer cannot change the archive between those steps. Large archives can take longer to open.
 
 After a successful upgrade the app shows the recovery file’s path. The file contains your unencrypted notes and edit history. Keep it until you have checked the upgraded archive, then delete it if you no longer need it. Each upgrade retry replaces the copy for that source version only after verifying the new copy.
 

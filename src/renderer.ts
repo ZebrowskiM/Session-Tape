@@ -12,6 +12,12 @@ const titleField = element<HTMLInputElement>("title");
 const bodyField = element<HTMLTextAreaElement>("note");
 const searchField = element<HTMLInputElement>("search");
 const saveButton = element<HTMLButtonElement>("save-note");
+const imagePicker = element<HTMLInputElement>("image-file");
+const chooseImage = element<HTMLButtonElement>("choose-image");
+const removeImage = element<HTMLButtonElement>("remove-image");
+const preview = element<HTMLImageElement>("image-preview");
+const viewer = element<HTMLDialogElement>("image-viewer");
+const fullImage = element<HTMLImageElement>("full-image");
 const phaseButton = element<HTMLButtonElement>("change-phase");
 const breakForm = element<HTMLFormElement>("break-form");
 const breakLength = element<HTMLSelectElement>("break-length");
@@ -28,6 +34,8 @@ const notice = element("status");
 let active: import("./contracts").Session | null = null;
 let draftSession: string | null = null;
 let pendingNote: import("./contracts").NoteInput | null = null;
+let imageId: string | undefined;
+let importing = false;
 let editingNoteId: string | null = null;
 let editDraft = "";
 let editSaving = false;
@@ -42,6 +50,9 @@ element("switch").textContent = panel ? "Open archive" : "Open panel";
 element("archive").hidden = panel;
 finishButton.hidden = panel;
 element("shortcut").textContent = /mac/i.test(navigator.platform) ? "⌘ + Enter" : "Ctrl + Enter";
+element("snip-hint").textContent = /Win/i.test(navigator.platform) ? "Win + Shift + S to snip. Copy your marked-up image and paste it here."
+  : /Mac/i.test(navigator.platform) ? "Control + Shift + Command + 4 to copy a selection. Paste it here."
+  : "Use your desktop screenshot tool, then paste here or choose a PNG or JPEG.";
 
 function showStatus(message: string, error = false): void {
   notice.textContent = message;
@@ -49,12 +60,68 @@ function showStatus(message: string, error = false): void {
 }
 
 function controls(): void {
-  const orphan = Boolean(bodyField.value && draftSession && draftSession !== active?.id);
+  const orphan = Boolean((bodyField.value || imageId || importing) && draftSession && draftSession !== active?.id);
   noteForm.hidden = !active && !orphan;
-  saveButton.disabled = saving || !active || orphan;
+  saveButton.disabled = saving || importing || !active || orphan;
+  chooseImage.disabled = saveButton.disabled;
+  removeImage.disabled = saving || importing;
+  clearDraft.disabled = saving || importing;
+  bodyField.required = !imageId;
   clearDraft.hidden = !orphan;
-  if (orphan) showStatus("The original session is closed. Copy this draft or clear it to continue.", true);
+  if (orphan) showStatus("The original session is closed. Copy any text you need, then clear this draft.", true);
 }
+
+async function attachFile(file: File): Promise<void> {
+  if (chooseImage.disabled || !active) return;
+  if (file.size > 20 * 1024 * 1024) { showStatus("Choose a PNG or JPEG up to 20 MiB.", true); return; }
+  const sessionId = active.id;
+  draftSession = sessionId;
+  importing = true;
+  controls();
+  try {
+    const result = await api.prepareImage(sessionId, new Uint8Array(await file.arrayBuffer()));
+    if (!result.ok) { showStatus(result.error, true); return; }
+    imageId = result.value.id;
+    pendingNote = null;
+    preview.src = result.value.preview;
+    element("image-draft").hidden = false;
+    showStatus("Image attached. Add an optional caption, then save.");
+  } catch {
+    showStatus("Could not load the image. Try choosing the file again.", true);
+  } finally {
+    importing = false;
+    if (!imageId && !bodyField.value) draftSession = null;
+    controls();
+  }
+}
+
+function clearImage(): void {
+  if (imageId) void api.discardImage(imageId).catch(() => {});
+  imageId = undefined;
+  pendingNote = null;
+  preview.removeAttribute("src");
+  element("image-draft").hidden = true;
+}
+
+chooseImage.addEventListener("click", () => imagePicker.click());
+imagePicker.addEventListener("change", () => {
+  const file = imagePicker.files?.[0];
+  imagePicker.value = "";
+  if (file) void attachFile(file);
+});
+noteForm.addEventListener("paste", event => {
+  const file = Array.from(event.clipboardData?.files ?? []).find(item => item.type.startsWith("image/"));
+  if (!file) return;
+  event.preventDefault();
+  void attachFile(file);
+});
+removeImage.addEventListener("click", () => {
+  clearImage();
+  if (!bodyField.value) draftSession = null;
+  showStatus("");
+  controls();
+});
+viewer.addEventListener("close", () => fullImage.removeAttribute("src"));
 
 function setDuration(node: HTMLElement, ms: number | null, roundUp = false): void {
   let value = "—";
@@ -128,6 +195,19 @@ async function refresh(phaseOnly = false): Promise<void> {
         meta.append(updated);
       }
       row.append(meta);
+      if (note.imageId) {
+        const url = "note-image://saved/" + note.imageId;
+        const thumbnail = document.createElement("img");
+        thumbnail.loading = "lazy";
+        thumbnail.alt = "Open full-size image" + (note.body ? ": " + note.body.slice(0, 120) : "");
+        thumbnail.src = url + "/thumb";
+        const open = document.createElement("button");
+        open.type = "button";
+        open.className = "image-thumb";
+        open.append(thumbnail);
+        open.addEventListener("click", () => { fullImage.src = url + "/full"; viewer.showModal(); });
+        row.append(open);
+      }
       if (editingNoteId === note.id) {
         const editor = document.createElement("textarea");
         editor.className = "note-edit";
@@ -142,7 +222,7 @@ async function refresh(phaseOnly = false): Promise<void> {
         save.textContent = "Save edit";
         save.disabled = editSaving;
         save.addEventListener("click", async () => {
-          if (editSaving || !editDraft.trim()) {
+          if (editSaving || (!editDraft.trim() && !note.imageId)) {
             showStatus("Enter a note first.", true);
             return;
           }
@@ -276,19 +356,20 @@ breakForm.addEventListener("submit", async event => {
 
 finishButton.addEventListener("click", async () => {
   if (!active) return;
-  if (bodyField.value.trim()) { showStatus("Save or clear your draft before finishing this session.", true); return; }
+  if (bodyField.value.trim() || imageId || importing) { showStatus("Save or clear your draft before finishing this session.", true); return; }
   finishButton.disabled = true;
   if (await apply(api.finish(active.id))) { showStatus("Session finished."); await refresh(); }
   finishButton.disabled = false;
 });
 
 bodyField.addEventListener("input", () => {
-  if (!bodyField.value) draftSession = null;
+  if (!bodyField.value && !imageId && !importing) draftSession = null;
   else if (!draftSession) draftSession = active?.id ?? null;
   pendingNote = null;
   controls();
 });
 clearDraft.addEventListener("click", () => {
+  clearImage();
   bodyField.value = "";
   draftSession = null;
   pendingNote = null;
@@ -297,13 +378,14 @@ clearDraft.addEventListener("click", () => {
 });
 noteForm.addEventListener("submit", async event => {
   event.preventDefault();
-  if (saving || !active || (draftSession && draftSession !== active.id)) return;
-  if (!bodyField.value.trim()) { showStatus("Enter a note first.", true); return; }
-  pendingNote ??= { id: crypto.randomUUID(), sessionId: active.id, body: bodyField.value };
+  if (saving || importing || !active || (draftSession && draftSession !== active.id)) return;
+  if (!bodyField.value.trim() && !imageId) { showStatus("Enter a note or attach an image first.", true); return; }
+  pendingNote ??= { id: crypto.randomUUID(), sessionId: active.id, body: bodyField.value, imageId };
   saving = true;
   bodyField.readOnly = true;
   controls();
   if (await apply(api.addNote(pendingNote))) {
+    clearImage();
     bodyField.value = "";
     draftSession = null;
     pendingNote = null;

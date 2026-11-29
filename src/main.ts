@@ -1,10 +1,13 @@
-import { app, BrowserWindow, dialog, ipcMain, session } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, protocol, session } from "electron";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Reply, View } from "./contracts";
 import { InputError, Store } from "./store";
+import { prepareImage, type PreparedImage } from "./note-image";
 
 const windows = new Map<View, BrowserWindow>();
+const draftImages = new WeakMap<BrowserWindow, { sessionId: string; image: PreparedImage }>();
+protocol.registerSchemesAsPrivileged([{ scheme: "note-image", privileges: { standard: true, secure: true } }]);
 let store: Store | undefined;
 let breakTimeout: NodeJS.Timeout | undefined;
 const page = join(__dirname, "../ui/index.html");
@@ -64,15 +67,15 @@ function scheduleBreak(db: Store): void {
   breakTimeout = setTimeout(expire, Math.min(remaining, 2_147_483_647));
 }
 
-function register<T>(channel: string, run: (payload: unknown) => T, changes?: "archive" | "phase"): void {
-  ipcMain.handle(channel, (event, payload: unknown): Reply<T> => {
-    const trusted = [...windows.entries()].some(([view, win]) =>
+function register<T>(channel: string, run: (payload: unknown, win: BrowserWindow) => T | Promise<T>, changes?: "archive" | "phase"): void {
+  ipcMain.handle(channel, async (event, payload: unknown): Promise<Reply<T>> => {
+    const trusted = [...windows.entries()].find(([view, win]) =>
       win.webContents === event.sender && event.senderFrame === win.webContents.mainFrame &&
       event.senderFrame.url === pathToFileURL(page).href + "?view=" + view
     );
     if (!trusted) return { ok: false, error: "Unrecognized application window." };
     try {
-      const value = run(payload);
+      const value = await run(payload, trusted[1]);
       if (changes) {
         notifyWindows(changes === "phase");
         scheduleBreak(store!);
@@ -92,6 +95,12 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(() => {
     const db = new Store(join(app.getPath("userData"), "session-tape.sqlite"));
     store = db;
+    protocol.handle("note-image", request => {
+      const match = /^note-image:\/\/saved\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/(thumb|full)$/.exec(request.url);
+      const image = match && db.noteImage(match[1], match[2] === "thumb");
+      return image ? new Response(new Uint8Array(image.bytes), { headers: { "Content-Type": image.mime } })
+        : new Response(null, { status: 404 });
+    });
     scheduleBreak(db);
     session.defaultSession.setPermissionRequestHandler((_contents, _permission, respond) => respond(false));
     session.defaultSession.setPermissionCheckHandler(() => false);
@@ -101,7 +110,22 @@ if (!app.requestSingleInstanceLock()) {
     register("session:phase", input => db.changePhase(input), "phase");
     register("session:break", input => db.startBreak(input), "phase");
     register("session:finish", id => db.finish(id), "archive");
-    register("note:add", note => db.addNote(note), "archive");
+    register("image:prepare", async (input, win) => {
+      const { sessionId, bytes } = (input ?? {}) as { sessionId?: string; bytes?: unknown };
+      if (typeof sessionId !== "string") throw new InputError("Select an active session.");
+      const image = await prepareImage(bytes);
+      draftImages.set(win, { sessionId, image });
+      return { id: image.id, preview: "data:image/png;base64," + image.thumbnail.toString("base64") };
+    });
+    register("image:discard", (id, win) => {
+      if (draftImages.get(win)?.image.id === id) draftImages.delete(win);
+    });
+    register("note:add", (note, win) => {
+      const draft = draftImages.get(win);
+      const fields = (note ?? {}) as { sessionId?: string; imageId?: string };
+      db.addNote(note, draft && draft.sessionId === fields.sessionId ? draft.image : undefined);
+      if (draft && fields.imageId === draft.image.id) draftImages.delete(win);
+    }, "archive");
     register("note:edit", note => db.editNote(note), "archive");
     register("window:show", view => {
       if (view !== "archive" && view !== "panel") throw new InputError("Unknown window.");

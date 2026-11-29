@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self' data: note-image:; script-src 'self'; base-uri 'none'; form-action 'none'">
   <title>Session Tape</title>
   <link rel="stylesheet" href="./style.css">
   <script src="../dist/renderer.js" defer></script>
@@ -46,6 +46,15 @@
       <form id="note-form" hidden>
         <label for="note">Quick note</label>
         <textarea id="note" maxlength="16000" rows="3" placeholder="What did you try or decide?" required></textarea>
+        <div class="attach-controls">
+          <button type="button" class="quiet" id="choose-image">Attach image</button>
+          <input type="file" id="image-file" accept="image/png,image/jpeg" hidden>
+          <small id="snip-hint"></small>
+        </div>
+        <div id="image-draft" hidden>
+          <img id="image-preview" alt="Image to save with this note">
+          <button type="button" class="quiet" id="remove-image">Remove image</button>
+        </div>
         <div class="note-actions"><span id="shortcut"></span><button type="button" id="clear-draft" class="quiet" hidden>Clear draft</button><button id="save-note">Save note</button></div>
       </form>
     </section>
@@ -56,5 +65,6 @@
       <ol id="notes"></ol><p id="empty" hidden></p>
     </section>
   </main>
+  <dialog id="image-viewer" aria-label="Attached image"><form method="dialog"><button>Close image</button></form><img id="full-image" alt="Full-size note attachment"></dialog>
 </body>
 </html>

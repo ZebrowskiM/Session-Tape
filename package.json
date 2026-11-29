@@ -26,5 +26,8 @@
   },
   "config": {
     "forge": "./forge.config.cjs"
+  },
+  "dependencies": {
+    "sharp": "0.35.6"
   }
 }

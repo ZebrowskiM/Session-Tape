@@ -3,11 +3,12 @@ import { DatabaseSync } from "node:sqlite";
 import type { BreakEndReason, BreakRequest, Note, NoteVersion, PhaseChange, PhaseTarget, PhaseTotals, Session, SessionEvent, SessionEventData, SessionEventPage, Snapshot } from "./contracts";
 import { saveMigrationSnapshot } from "./migration-snapshot";
 import { migrateSessionEvents, phaseEventKinds } from "./session-events";
+import type { PreparedImage } from "./note-image";
+import { InputError } from "./input-error";
+export { InputError } from "./input-error";
 
-const CURRENT_SCHEMA_VERSION = 6;
+const CURRENT_SCHEMA_VERSION = 7;
 const EVENT_PAGE_SIZE = 100;
-
-export class InputError extends Error {}
 
 interface BreakTimer {
   deadline: number; // Monotonic time in this process.
@@ -126,7 +127,16 @@ export class Store {
       }
       if (version === 2 || version === 3 || version === 4 || version === 5) {
         migrateSessionEvents(this.db, version);
-        this.db.exec("PRAGMA user_version = 6");
+        version = 6;
+      }
+      if (version === 6) {
+        this.db.exec(`CREATE TABLE note_images (
+          id TEXT PRIMARY KEY, note_id TEXT NOT NULL UNIQUE REFERENCES notes(id) ON DELETE CASCADE,
+          mime TEXT NOT NULL CHECK(mime IN ('image/png','image/jpeg')),
+          width INTEGER NOT NULL CHECK(width > 0), height INTEGER NOT NULL CHECK(height > 0),
+          sha256 TEXT NOT NULL, bytes BLOB NOT NULL, thumbnail BLOB NOT NULL
+        ) STRICT;`);
+        this.db.exec("PRAGMA user_version = 7");
       } else if (version !== CURRENT_SCHEMA_VERSION) {
         throw new Error("This database was created by a different version of Session Tape.");
       }
@@ -297,9 +307,10 @@ export class Store {
 
   private readSnapshot(query: string): Snapshot {
     const rows = this.db.prepare(`
-      SELECT n.id, n.session_id AS sessionId, s.title AS sessionTitle, n.body,
+      SELECT n.id, i.id AS imageId, n.session_id AS sessionId, s.title AS sessionTitle, n.body,
         n.created_at AS createdAt, COALESCE(n.updated_at, n.created_at) AS updatedAt
       FROM notes n JOIN sessions s ON s.id = n.session_id
+      LEFT JOIN note_images i ON i.note_id = n.id
       WHERE instr(lower(n.body), lower(?)) > 0 OR instr(lower(s.title), lower(?)) > 0
       ORDER BY n.rowid DESC LIMIT 100
     `).all(query, query);
@@ -408,18 +419,28 @@ export class Store {
     this.phaseAnchor = null;
   }
 
-  addNote(raw: unknown): void {
+  noteImage(id: string, thumbnail: boolean): { mime: string; bytes: Uint8Array } | undefined {
+    const row = this.db.prepare(thumbnail
+      ? "SELECT 'image/png' AS mime, thumbnail AS bytes FROM note_images WHERE id = ?"
+      : "SELECT mime, bytes FROM note_images WHERE id = ?").get(uuid(id));
+    if (row) return { mime: row.mime as string, bytes: row.bytes as Uint8Array };
+  }
+
+  addNote(raw: unknown, prepared?: PreparedImage): void {
     if (!raw || typeof raw !== "object") throw new InputError("Enter a note first.");
     const fields = raw as Record<string, unknown>;
     const id = uuid(fields.id);
     const sessionId = uuid(fields.sessionId);
-    const body = textField(fields.body, "note", 16000);
+    const imageId = fields.imageId === undefined ? undefined : uuid(fields.imageId);
+    const body = textField(fields.body, "note", 16000, imageId !== undefined);
     this.writeTimed((active, now, at) => {
       const original = this.db.prepare(`
-        SELECT session_id, json_extract(payload, '$.body') AS body FROM session_events WHERE id = ?
+        SELECT kind, session_id, json_extract(payload, '$.body') AS body, json_extract(payload, '$.imageId') AS imageId
+        FROM session_events WHERE id = ?
       `).get(id);
       if (original) {
-        if (original.session_id === sessionId && original.body === body) return;
+        if (original.kind === "note.added" && original.session_id === sessionId &&
+            original.body === body && original.imageId === (imageId ?? null)) return;
         throw new InputError("This note ID already belongs to a different entry.");
       }
       const result = this.db.prepare(`
@@ -427,8 +448,14 @@ export class Store {
         SELECT ?, id, ?, ? FROM sessions WHERE id = ? AND finished_at IS NULL
       `).run(id, body, at.toISOString(), sessionId);
       if (!result.changes) throw new InputError("This session has finished. Your text is still in the editor.");
+      if (imageId) {
+        if (prepared?.id !== imageId) throw new InputError("Attach the image again before saving.");
+        this.db.prepare(`INSERT INTO note_images(id,note_id,mime,width,height,sha256,bytes,thumbnail)
+          VALUES (?,?,?,?,?,?,?,?)`).run(imageId, id, prepared.mime, prepared.width, prepared.height,
+            prepared.sha256, prepared.bytes, prepared.thumbnail);
+      }
       const elapsedMs = this.elapsed(sessionId, now);
-      this.appendEvent(id, sessionId, at, { kind: "note.added", payload: { noteId: id, body } },
+      this.appendEvent(id, sessionId, at, { kind: "note.added", payload: { noteId: id, body, imageId } },
         active!.phase, elapsedMs);
     });
   }
@@ -437,15 +464,15 @@ export class Store {
     if (!raw || typeof raw !== "object") throw new InputError("Enter a note first.");
     const fields = raw as Record<string, unknown>;
     const id = uuid(fields.id);
-    const body = textField(fields.body, "note", 16000);
     const expectedUpdatedAt = textField(fields.expectedUpdatedAt, "note version", 40);
 
     this.writeTimed((active, now, at) => {
       const existing = this.db.prepare(`
-        SELECT n.body, n.created_at, n.updated_at, n.session_id, s.finished_at
-        FROM notes n JOIN sessions s ON s.id = n.session_id WHERE n.id = ?
+        SELECT n.body, n.created_at, n.updated_at, n.session_id, s.finished_at, i.id AS imageId
+        FROM notes n JOIN sessions s ON s.id = n.session_id LEFT JOIN note_images i ON i.note_id = n.id WHERE n.id = ?
       `).get(id);
       if (!existing) throw new InputError("This note is unavailable.");
+      const body = textField(fields.body, "note", 16000, existing.imageId !== null);
       const currentVersion = existing.updated_at ?? existing.created_at;
       if (existing.body === body) return;
       if (currentVersion !== expectedUpdatedAt) {

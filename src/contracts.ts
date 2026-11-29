@@ -36,6 +36,7 @@ export interface Session extends PhaseTotals {
 
 export interface Note {
   id: string;
+  imageId: string | null;
   sessionId: string;
   sessionTitle: string;
   body: string;
@@ -68,7 +69,7 @@ export type SessionEventData =
       startSequence: number; reason: BreakEndReason; effectiveAt: string; processedAt: string;
     } }
   | { kind: "session.finished"; payload: HistoricalTotals | Record<string, never> }
-  | { kind: "note.added" | "note.edited"; payload: { noteId: string; body: string } };
+  | { kind: "note.added" | "note.edited"; payload: { noteId: string; body: string; imageId?: string } };
 
 export type SessionEvent = SessionEventData & {
   id: string;
@@ -98,6 +99,7 @@ export interface NoteInput {
   id: string;
   sessionId: string;
   body: string;
+  imageId?: string;
 }
 
 export interface NoteEditInput {
@@ -110,6 +112,8 @@ export type Reply<T> = { ok: true; value: T } | { ok: false; error: string };
 export type View = "archive" | "panel";
 
 export interface SessionTape {
+  prepareImage(sessionId: string, bytes: Uint8Array): Promise<Reply<{ id: string; preview: string }>>;
+  discardImage(id: string): Promise<Reply<void>>;
   snapshot(query: string): Promise<Reply<Snapshot>>;
   sessionEvents(query: SessionEventQuery): Promise<Reply<SessionEventPage>>;
   start(title: string): Promise<Reply<void>>;
