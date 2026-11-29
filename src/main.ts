@@ -10,6 +10,7 @@ const draftImages = new WeakMap<BrowserWindow, { sessionId: string; image: Prepa
 protocol.registerSchemesAsPrivileged([{ scheme: "note-image", privileges: { standard: true, secure: true } }]);
 let store: Store | undefined;
 let breakTimeout: NodeJS.Timeout | undefined;
+let checkpointTimer: NodeJS.Timeout | undefined;
 const page = join(__dirname, "../ui/index.html");
 let miniPanel = false;
 let panelSize = { width: 390, height: 540 };
@@ -64,6 +65,14 @@ function notifyWindows(phaseOnly: boolean): void {
   for (const win of windows.values()) win.webContents.send("archive:changed", phaseOnly);
 }
 
+function checkpoint(source: "heartbeat" | "quit"): void {
+  try {
+    store?.checkpoint(source);
+  } catch (error) {
+    console.error("Could not save the session checkpoint.", error);
+  }
+}
+
 function scheduleBreak(db: Store): void {
   clearTimeout(breakTimeout);
   const remaining = db.breakRemainingMs();
@@ -108,6 +117,7 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(() => {
     const db = new Store(join(app.getPath("userData"), "session-tape.sqlite"));
     store = db;
+    checkpointTimer = setInterval(() => checkpoint("heartbeat"), 15_000);
     protocol.handle("note-image", request => {
       const match = /^note-image:\/\/saved\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/(thumb|full)$/.exec(request.url);
       const image = match && db.noteImage(match[1], match[2] === "thumb");
@@ -168,6 +178,8 @@ if (!app.requestSingleInstanceLock()) {
   app.on("window-all-closed", () => app.quit());
   app.on("will-quit", () => {
     clearTimeout(breakTimeout);
+    clearInterval(checkpointTimer);
+    checkpoint("quit");
     store?.close();
   });
 }

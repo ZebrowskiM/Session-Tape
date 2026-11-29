@@ -226,3 +226,106 @@ test("a reopened total uses the last timed note without assigning its offset to 
   // A second restart retains both the original note offset and later checkpointed time.
   assert.deepEqual(s.db.snapshot("").clock, { focusMs: 14000, breakMs: 0, pausedMs: 3000, totalMs: 24000, partial: true });
 });
+
+test("a heartbeat survives repeated crashes without replaying a phase or counting downtime", t => {
+  const s = setup(t);
+  s.setTime(15000);
+  s.db.checkpoint("heartbeat");
+  s.setTime(18000);
+  s.db.addNote({ id: randomUUID(), sessionId: s.sessionId, body: "Checked the two flagged rows." });
+  s.setTime(30000, 86400000);
+  s.reopen();
+  assert.deepEqual(s.db.snapshot("").clock, { focusMs: 15000, pausedMs: 0, breakMs: 0, totalMs: 18000, partial: true });
+  s.setTime(34000);
+  s.db.checkpoint("quit");
+  s.reopen();
+  s.reopen();
+  assert.deepEqual(s.db.snapshot("").clock, { focusMs: 19000, pausedMs: 0, breakMs: 0, totalMs: 22000, partial: true });
+  assert.deepEqual(s.events().map(e => e.kind), ["session.started", "note.added"]);
+  s.setTime(35000);
+  s.db.changePhase({ ...s.target(), phase: "paused" });
+  s.setTime(50000);
+  s.db.checkpoint("heartbeat");
+  s.reopen();
+  assert.deepEqual(s.db.snapshot("").clock, { focusMs: 20000, pausedMs: 15000, breakMs: 0, totalMs: 38000, partial: true });
+});
+
+test("a break keeps its measured time and cannot grow past its duration after wall-clock rollback", t => {
+  const s = setup(t);
+  s.start();
+  s.setTime(45000);
+  s.db.checkpoint("quit");
+  s.setTime(60000, -300000);
+  s.reopen();
+  assert.equal(s.db.breakRemainingMs(), 15000);
+  s.setTime(75500, -284500);
+  s.db.expireBreak();
+  assert.deepEqual(s.db.snapshot("").clock, { focusMs: 500, pausedMs: 0, breakMs: 60000, totalMs: 60500, partial: true });
+  s.reopen();
+  assert.deepEqual(s.db.snapshot("").clock, { focusMs: 500, pausedMs: 0, breakMs: 60000, totalMs: 60500, partial: true });
+});
+
+test("a rejected transition checkpoint rolls back the event and a stale process cannot replace it", t => {
+  const s = setup(t);
+  const raw = new DatabaseSync(s.path);
+  const stale = new Store(s.path, () => 0);
+  t.after(() => { stale.close(); raw.close(); });
+  const read = () => ({ ...raw.prepare("SELECT phase_sequence, observed_at, source, phase_ms, total_ms FROM session_checkpoints").get() });
+  s.setTime(15000);
+  s.db.checkpoint("heartbeat");
+  const heartbeat = read();
+  assert.deepEqual(heartbeat, { phase_sequence: 1, observed_at: new Date(epoch + 15000).toISOString(),
+    source: "heartbeat", phase_ms: 15000, total_ms: 15000 });
+  stale.checkpoint("quit");
+  assert.deepEqual(read(), heartbeat);
+  raw.exec(`CREATE TRIGGER reject_checkpoint BEFORE UPDATE ON session_checkpoints
+    BEGIN SELECT RAISE(ABORT, 'checkpoint unavailable'); END;`);
+  s.setTime(19000);
+  assert.throws(() => s.db.changePhase({ ...s.target(), phase: "paused" }), /checkpoint unavailable/);
+  assert.deepEqual(read(), heartbeat);
+  assert.equal(s.db.snapshot("").clock.focusMs, 19000);
+  assert.equal(s.events().length, 1);
+  raw.exec("DROP TRIGGER reject_checkpoint");
+  s.db.changePhase({ ...s.target(), phase: "paused" });
+  const paused = read();
+  assert.deepEqual(paused, { phase_sequence: 2, observed_at: new Date(epoch + 19000).toISOString(),
+    source: "transition", phase_ms: 0, total_ms: 19000 });
+  stale.checkpoint("heartbeat");
+  assert.deepEqual(read(), paused);
+  s.db.finish(s.sessionId);
+  stale.checkpoint("heartbeat");
+  assert.equal(raw.prepare("SELECT count(*) AS n FROM session_checkpoints").get().n, 0);
+});
+
+test("upgrading a v7 active archive starts its checkpoints with measured evidence", t => {
+  const s = setup(t);
+  s.setTime(9000);
+  s.db.addNote({ id: randomUUID(), sessionId: s.sessionId, body: "Flag preserved." });
+  const old = new DatabaseSync(s.path);
+  try { old.exec("DROP TABLE session_checkpoints; PRAGMA user_version = 7"); } finally { old.close(); }
+  s.setTime(90000);
+  s.reopen();
+  const copy = new DatabaseSync(s.db.upgradeCopyPath, { readOnly: true });
+  try {
+    assert.equal(copy.prepare("PRAGMA user_version").get().user_version, 7);
+    assert.equal(copy.prepare("SELECT body FROM notes").get().body, "Flag preserved.");
+    assert.equal(copy.prepare("SELECT name FROM sqlite_schema WHERE name='session_checkpoints'").get(), undefined);
+  } finally { copy.close(); }
+  s.setTime(95000);
+  s.db.checkpoint("heartbeat");
+  s.reopen();
+  assert.deepEqual(s.db.snapshot("").clock, { focusMs: 5000, pausedMs: 0, breakMs: 0, totalMs: 14000, partial: true });
+  assert.equal(s.db.snapshot("").notes[0].body, "Flag preserved.");
+});
+
+test("finishing from a second connection keeps the first connection's committed measurement", t => {
+  const s = setup(t);
+  const other = new Store(s.path, () => 0);
+  try {
+    s.setTime(15000);
+    s.db.checkpoint("heartbeat");
+    other.finish(s.sessionId);
+    assert.deepEqual(s.events().at(-1).payload, { focusMs: 15000, pausedMs: 0, breakMs: 0 });
+    assert.equal(s.db.snapshot("").active, null);
+  } finally { other.close(); }
+});
