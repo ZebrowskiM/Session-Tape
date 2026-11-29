@@ -1,13 +1,25 @@
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import type { Note, NoteVersion, Session, SessionEvent, SessionEventData, SessionEventPage, Snapshot } from "./contracts";
+import type { BreakEndReason, BreakRequest, Note, NoteVersion, PhaseChange, PhaseTarget, PhaseTotals, Session, SessionEvent, SessionEventData, SessionEventPage, Snapshot } from "./contracts";
 import { saveMigrationSnapshot } from "./migration-snapshot";
-import { migrateSessionEvents } from "./session-events";
+import { migrateSessionEvents, phaseEventKinds } from "./session-events";
 
-const CURRENT_SCHEMA_VERSION = 4;
+const CURRENT_SCHEMA_VERSION = 6;
 const EVENT_PAGE_SIZE = 100;
 
 export class InputError extends Error {}
+
+interface BreakTimer {
+  deadline: number; // Monotonic time in this process.
+  overdueOnOpen: boolean;
+}
+
+interface PhaseAnchor {
+  sessionId: string;
+  sequence: number;
+  at: number;
+  timer?: BreakTimer;
+}
 
 function textField(raw: unknown, name: string, maxLength: number, allowEmpty = false): string {
   if (typeof raw !== "string" || raw.length > maxLength || (!allowEmpty && !raw.trim())) {
@@ -23,20 +35,54 @@ function uuid(raw: unknown): string {
   return raw;
 }
 
+function checkTarget(active: Session | null, id: string, sequence: number): asserts active is Session {
+  if (active?.id !== id) throw new InputError("That session is already closed or unavailable.");
+  if (active.phaseSequence !== sequence) throw new InputError("The session phase changed. Try again.");
+}
+
+function phaseTarget(raw: unknown): PhaseTarget {
+  if (!raw || typeof raw !== "object") throw new InputError("Select a session phase.");
+  const { sessionId, expectedSequence } = raw as Partial<PhaseTarget>;
+  if (typeof expectedSequence !== "number" || !Number.isSafeInteger(expectedSequence) || expectedSequence < 1) {
+    throw new InputError("Invalid phase change.");
+  }
+  return { sessionId: uuid(sessionId), expectedSequence };
+}
+
 export class Store {
   private readonly db: DatabaseSync;
-  readonly upgradeCopyPath: string | null = null;
-  // Only the process that saw the session start has a monotonic origin.
-  private clockOrigin: { sessionId: string; monotonicMs: number } | null = null;
+  readonly upgradeCopyPath: string | null;
+  // After reopening, we can extend a measured minimum but cannot date events on the original clock.
+  private clockOrigin: { sessionId: string; monotonicMs: number; recoveredMinimumMs?: number } | null = null;
 
-  constructor(path: string) {
+  private phaseAnchor: PhaseAnchor | null = null;
+
+  constructor(path: string, private readonly monotonicNow: () => number = () => performance.now()) {
     this.db = new DatabaseSync(path);
-    let snapshotPath: string | undefined;
     try {
       this.db.exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;");
-      const schemaVersion = this.db.prepare("PRAGMA user_version");
-      if (schemaVersion.get()?.user_version === CURRENT_SCHEMA_VERSION) return;
+      this.upgradeCopyPath = this.upgrade();
+      // Only intervals observed in this process can extend the last committed phase totals.
+      const active = this.active();
+      if (active) {
+        const now = Math.floor(this.monotonicNow());
+        this.clockOrigin = { sessionId: active.id, monotonicMs: now, recoveredMinimumMs: this.recoveredTotal(active) };
+        const timer = active.phase === "break" ? this.breakTimer(active, now, new Date()) : undefined;
+        this.phaseAnchor = { sessionId: active.id, sequence: active.phaseSequence, at: now, timer };
+        if (timer?.overdueOnOpen) this.expireBreak();
+      }
+    } catch (error) {
+      // Closing rolls back any uncommitted migration.
+      this.db.close();
+      throw error;
+    }
+  }
 
+  private upgrade(): string | null {
+    const schemaVersion = this.db.prepare("PRAGMA user_version");
+    if (schemaVersion.get()?.user_version === CURRENT_SCHEMA_VERSION) return null;
+    let snapshotPath: string | undefined;
+    try {
       this.db.exec("BEGIN IMMEDIATE");
       // Another connection may have completed the upgrade before we acquired the write lock.
       let version = schemaVersion.get()?.user_version;
@@ -78,9 +124,9 @@ export class Store {
         `);
         version = 2;
       }
-      if (version === 2 || version === 3) {
+      if (version === 2 || version === 3 || version === 4 || version === 5) {
         migrateSessionEvents(this.db, version);
-        this.db.exec("PRAGMA user_version = 4");
+        this.db.exec("PRAGMA user_version = 6");
       } else if (version !== CURRENT_SCHEMA_VERSION) {
         throw new Error("This database was created by a different version of Session Tape.");
       }
@@ -88,10 +134,8 @@ export class Store {
         throw new Error("The upgraded archive contains a broken record reference.");
       }
       this.db.exec("COMMIT");
-      this.upgradeCopyPath = snapshotPath ?? null;
+      return snapshotPath ?? null;
     } catch (error) {
-      // Closing the connection rolls back any uncommitted schema and data changes.
-      this.db.close();
       if (snapshotPath) {
         const reason = error instanceof Error ? error.message : String(error);
         throw new Error(`Upgrade failed. The verified pre-upgrade copy is at\n${snapshotPath}\n\n${reason}`, { cause: error });
@@ -101,31 +145,46 @@ export class Store {
   }
 
   private transaction<T>(mode: "read" | "write", action: () => T): T {
+    const originalAnchor = this.phaseAnchor;
     this.db.exec(mode === "write" ? "BEGIN IMMEDIATE" : "BEGIN");
     try {
       const result = action();
       this.db.exec("COMMIT");
       return result;
     } catch (error) {
+      this.phaseAnchor = originalAnchor;
       if (this.db.isTransaction) this.db.exec("ROLLBACK");
       throw error;
     }
   }
 
   private appendEvent(id: string, sessionId: string, at: Date, event: SessionEventData,
-                      phase: SessionEvent["phase"], elapsedMs: number | null): void {
-    this.db.prepare(`
+                      phase: SessionEvent["phase"], elapsedMs: number | null): number {
+    const row = this.db.prepare(`
       INSERT INTO session_events
         (id, session_id, sequence, occurred_at, utc_offset_minutes, elapsed_ms, phase, kind, payload)
       SELECT ?, ?, COALESCE(MAX(sequence), 0) + 1, ?, ?, ?, ?, ?, ?
-      FROM session_events WHERE session_id = ?
-    `).run(id, sessionId, at.toISOString(), -at.getTimezoneOffset(), elapsedMs, phase,
+      FROM session_events WHERE session_id = ? RETURNING sequence
+    `).get(id, sessionId, at.toISOString(), -at.getTimezoneOffset(), elapsedMs, phase,
       event.kind, JSON.stringify(event.payload), sessionId);
+    return row!.sequence as number;
   }
 
-  private elapsed(sessionId: string): number | null {
-    if (this.clockOrigin?.sessionId !== sessionId) return null;
-    return Math.floor(performance.now() - this.clockOrigin.monotonicMs);
+  private elapsed(sessionId: string, now = this.monotonicNow()): number | null {
+    if (this.clockOrigin?.sessionId !== sessionId || this.clockOrigin.recoveredMinimumMs !== undefined) return null;
+    return Math.floor(now) - this.clockOrigin.monotonicMs;
+  }
+
+  private recoveredTotal(active: Session): number {
+    // A note can prove the original clock ran past its last phase checkpoint.
+    // Carry only that difference forward alongside all checkpointed phase time.
+    const row = this.db.prepare(`SELECT
+      (SELECT elapsed_ms FROM session_events WHERE session_id = ? AND elapsed_ms IS NOT NULL
+        ORDER BY sequence DESC LIMIT 1) AS lastEvent,
+      (SELECT elapsed_ms FROM session_events WHERE session_id = ? AND elapsed_ms IS NOT NULL
+        AND kind IN (${phaseEventKinds}) ORDER BY sequence DESC LIMIT 1) AS lastPhase`).get(active.id, active.id)!;
+    const beyondCheckpoint = Math.max(0, Number(row.lastEvent ?? 0) - Number(row.lastPhase ?? 0));
+    return active.focusMs + active.breakMs + active.pausedMs + beyondCheckpoint;
   }
 
   sessionEvents(raw: unknown): SessionEventPage {
@@ -149,10 +208,86 @@ export class Store {
   }
 
   private active(): Session | null {
-    const row = this.db.prepare(
-      "SELECT id, title, started_at AS startedAt FROM sessions WHERE finished_at IS NULL"
-    ).get();
+    const row = this.db.prepare(`
+      SELECT s.id, s.title, s.started_at AS startedAt, e.phase, e.sequence AS phaseSequence,
+        coalesce(json_extract(e.payload, '$.focusMs'), 0) AS focusMs,
+        coalesce(json_extract(e.payload, '$.pausedMs'), 0) AS pausedMs,
+        coalesce(json_extract(e.payload, '$.breakMs'), 0) AS breakMs,
+        json_extract(e.payload, '$.deadlineAt') AS breakDeadlineAt,
+        json_extract(e.payload, '$.durationMs') AS breakDurationMs
+      FROM sessions s JOIN session_events e ON e.session_id = s.id
+      WHERE s.finished_at IS NULL AND e.kind IN (${phaseEventKinds})
+      ORDER BY e.sequence DESC LIMIT 1
+    `).get();
     return row ? row as unknown as Session : null;
+  }
+
+  private phaseTotals(active: Session, now: number): PhaseTotals {
+    const totals = { focusMs: active.focusMs, pausedMs: active.pausedMs, breakMs: active.breakMs };
+    const anchor = this.phaseAnchor;
+    if (anchor?.sessionId === active.id && anchor.sequence === active.phaseSequence) {
+      const duration = now - anchor.at;
+      if (active.phase === "focus") totals.focusMs += duration;
+      if (active.phase === "paused") totals.pausedMs += duration;
+      if (active.phase === "break") totals.breakMs += duration;
+    }
+    return totals;
+  }
+
+  private breakTimer(active: Session, now: number, at: Date): BreakTimer {
+    const anchor = this.phaseAnchor;
+    if (anchor?.sessionId === active.id && anchor.sequence === active.phaseSequence && anchor.timer) {
+      return anchor.timer;
+    }
+    // Across processes only the persisted UTC deadline survives. Count from this observation.
+    const remaining = Math.min(active.breakDurationMs!, Date.parse(active.breakDeadlineAt!) - at.getTime());
+    return { deadline: now + Math.max(0, remaining), overdueOnOpen: remaining <= 0 };
+  }
+
+  private breakDeadline(active: Session | null, now: number): number | null {
+    return active?.phase === "break" ? this.breakTimer(active, now, new Date()).deadline : null;
+  }
+
+  breakRemainingMs(active = this.active()): number | null {
+    const now = Math.floor(this.monotonicNow());
+    const deadline = this.breakDeadline(active, now);
+    return deadline === null ? null : Math.max(0, deadline - now);
+  }
+
+  private endBreak(active: Session, reason: BreakEndReason, boundary: number, processed: Date): PhaseTotals {
+    const expired = reason === "expired" || reason === "overdue-on-reopen";
+    const effectiveAt = expired ? active.breakDeadlineAt! : processed.toISOString();
+    const phase = reason === "finish" ? "finished" : reason === "overdue-on-reopen" ? "paused" : "focus";
+    const totals = this.phaseTotals(active, boundary);
+    const sequence = this.appendEvent(`${active.id}:break-end:${active.phaseSequence}`, active.id, processed, {
+      kind: "break.ended",
+      payload: { ...totals, startSequence: active.phaseSequence, reason, effectiveAt, processedAt: processed.toISOString() },
+    }, phase, this.elapsed(active.id, boundary));
+    this.phaseAnchor = { sessionId: active.id, sequence, at: boundary };
+    return totals;
+  }
+
+  private settleBreak(active: Session | null, now: number, at: Date): boolean {
+    if (active?.phase !== "break") return false;
+    const timer = this.breakTimer(active, now, at);
+    if (now < timer.deadline) return false;
+    this.endBreak(active, timer.overdueOnOpen ? "overdue-on-reopen" : "expired", timer.deadline, at);
+    return true;
+  }
+
+  expireBreak(): boolean {
+    return this.transaction("write", () => this.settleBreak(this.active(), Math.floor(this.monotonicNow()), new Date()));
+  }
+
+  // A save, phase command or Finish can reach the write lock before the scheduled callback.
+  private writeTimed<T>(action: (active: Session | null, now: number, at: Date) => T): T {
+    return this.transaction("write", () => {
+      const active = this.active();
+      const now = Math.floor(this.monotonicNow());
+      const at = new Date();
+      const expired = this.settleBreak(active, now, at);
+      return action(expired ? this.active() : active, now, at);
+    });
   }
 
   snapshot(rawQuery: unknown): Snapshot {
@@ -190,36 +325,87 @@ export class Store {
         ];
       }
     }
-    return { active: this.active(), notes };
+    const active = this.active();
+    const now = Math.floor(this.monotonicNow());
+    const deadline = this.breakDeadline(active, now);
+    const origin = this.clockOrigin;
+    const clock = active && origin?.sessionId === active.id ? {
+      ...this.phaseTotals(active, Math.min(now, deadline ?? now)),
+      totalMs: (origin.recoveredMinimumMs ?? 0) + now - origin.monotonicMs,
+      partial: origin.recoveredMinimumMs !== undefined,
+    } : null;
+    return { active, clock, breakRemainingMs: deadline === null ? null : Math.max(0, deadline - now), notes };
   }
 
   start(rawTitle: unknown): void {
     const title = textField(rawTitle, "session title", 120);
-    this.clockOrigin = this.transaction("write", () => {
+    const origin = this.transaction("write", () => {
       if (this.active()) throw new InputError("Finish the current session before starting another.");
       const sessionId = randomUUID();
       const at = new Date();
-      const monotonicMs = performance.now();
+      const monotonicMs = Math.floor(this.monotonicNow());
       this.db.prepare("INSERT INTO sessions(id, title, started_at) VALUES (?, ?, ?)")
         .run(sessionId, title, at.toISOString());
       this.appendEvent(sessionId + ":start", sessionId, at,
         { kind: "session.started", payload: { title } }, "focus", 0);
       return { sessionId, monotonicMs };
     });
+    this.clockOrigin = origin;
+    this.phaseAnchor = { sessionId: origin.sessionId, sequence: 1, at: origin.monotonicMs };
+  }
+
+  changePhase(raw: unknown): void {
+    const { sessionId: id, expectedSequence } = phaseTarget(raw);
+    const { phase } = raw as Partial<PhaseChange>;
+    if (phase !== "focus" && phase !== "paused") throw new InputError("Invalid phase change.");
+    this.writeTimed((active, now, at) => {
+      if (active?.id === id && active.phase === phase) return;
+      checkTarget(active, id, expectedSequence);
+      if (active.phase === "break") {
+        if (phase !== "focus") throw new InputError("End the break before pausing.");
+        this.endBreak(active, "early", now, at);
+        return;
+      }
+      const sequence = this.appendEvent(randomUUID(), id, at, {
+        kind: phase === "paused" ? "session.paused" : "session.resumed",
+        payload: this.phaseTotals(active, now),
+      }, phase, this.elapsed(id, now));
+      this.phaseAnchor = { sessionId: id, sequence, at: now };
+    });
+  }
+
+  startBreak(raw: unknown): void {
+    const { sessionId, expectedSequence } = phaseTarget(raw);
+    const { minutes } = raw as Partial<BreakRequest>;
+    if (typeof minutes !== "number" || !Number.isSafeInteger(minutes) || minutes < 1) {
+      throw new InputError("Enter a positive whole number of minutes.");
+    }
+    const durationMs = minutes * 60000;
+    this.writeTimed((active, now, at) => {
+      checkTarget(active, sessionId, expectedSequence);
+      if (active.phase !== "focus") throw new InputError("Resume focus before starting a break.");
+      const deadline = new Date(at.getTime() + durationMs);
+      if (!Number.isFinite(deadline.getTime())) throw new InputError("This break duration is too long.");
+      const sequence = this.appendEvent(randomUUID(), sessionId, at, {
+        kind: "break.started", payload: { ...this.phaseTotals(active, now), durationMs, deadlineAt: deadline.toISOString() },
+      }, "break", this.elapsed(sessionId, now));
+      this.phaseAnchor = { sessionId, sequence, at: now, timer: { deadline: now + durationMs, overdueOnOpen: false } };
+    });
   }
 
   finish(rawId: unknown): void {
     const id = uuid(rawId);
-    this.transaction("write", () => {
-      const at = new Date();
-      const result = this.db.prepare(
+    this.writeTimed((active, now, at) => {
+      if (active?.id !== id) throw new InputError("That session is already closed or unavailable.");
+      const totals = active.phase === "break" ? this.endBreak(active, "finish", now, at) : this.phaseTotals(active, now);
+      this.db.prepare(
         "UPDATE sessions SET finished_at = ? WHERE id = ? AND finished_at IS NULL"
       ).run(at.toISOString(), id);
-      if (!result.changes) throw new InputError("That session is already closed or unavailable.");
-      this.appendEvent(id + ":finish", id, at, { kind: "session.finished", payload: {} },
-        "finished", this.elapsed(id));
+      this.appendEvent(id + ":finish", id, at, { kind: "session.finished", payload: totals },
+        "finished", this.elapsed(id, now));
     });
     this.clockOrigin = null;
+    this.phaseAnchor = null;
   }
 
   addNote(raw: unknown): void {
@@ -228,7 +414,7 @@ export class Store {
     const id = uuid(fields.id);
     const sessionId = uuid(fields.sessionId);
     const body = textField(fields.body, "note", 16000);
-    this.transaction("write", () => {
+    this.writeTimed((active, now, at) => {
       const original = this.db.prepare(`
         SELECT session_id, json_extract(payload, '$.body') AS body FROM session_events WHERE id = ?
       `).get(id);
@@ -236,15 +422,14 @@ export class Store {
         if (original.session_id === sessionId && original.body === body) return;
         throw new InputError("This note ID already belongs to a different entry.");
       }
-      const at = new Date();
       const result = this.db.prepare(`
         INSERT INTO notes(id, session_id, body, created_at)
         SELECT ?, id, ?, ? FROM sessions WHERE id = ? AND finished_at IS NULL
       `).run(id, body, at.toISOString(), sessionId);
       if (!result.changes) throw new InputError("This session has finished. Your text is still in the editor.");
-      const elapsedMs = this.elapsed(sessionId);
+      const elapsedMs = this.elapsed(sessionId, now);
       this.appendEvent(id, sessionId, at, { kind: "note.added", payload: { noteId: id, body } },
-        elapsedMs === null ? null : "focus", elapsedMs);
+        active!.phase, elapsedMs);
     });
   }
 
@@ -255,7 +440,7 @@ export class Store {
     const body = textField(fields.body, "note", 16000);
     const expectedUpdatedAt = textField(fields.expectedUpdatedAt, "note version", 40);
 
-    this.transaction("write", () => {
+    this.writeTimed((active, now, at) => {
       const existing = this.db.prepare(`
         SELECT n.body, n.created_at, n.updated_at, n.session_id, s.finished_at
         FROM notes n JOIN sessions s ON s.id = n.session_id WHERE n.id = ?
@@ -267,7 +452,6 @@ export class Store {
         throw new InputError("This note changed elsewhere. Reload it before saving your edit.");
       }
 
-      const at = new Date();
       const currentTime = Date.parse(currentVersion);
       const updatedAt = new Date(Math.max(at.getTime(), currentTime + 1)).toISOString();
       const previous = this.db.prepare(
@@ -275,8 +459,8 @@ export class Store {
       ).run(id, existing.body, currentVersion);
       this.db.prepare("UPDATE notes SET body = ?, updated_at = ? WHERE id = ?").run(body, updatedAt, id);
       const sessionId = existing.session_id as string;
-      const elapsedMs = existing.finished_at ? null : this.elapsed(sessionId);
-      const phase = existing.finished_at ? "finished" : elapsedMs === null ? null : "focus";
+      const elapsedMs = existing.finished_at ? null : this.elapsed(sessionId, now);
+      const phase = existing.finished_at ? "finished" : active!.phase;
       this.appendEvent(id + ":edit:" + previous.lastInsertRowid, sessionId, at,
         { kind: "note.edited", payload: { noteId: id, body } }, phase, elapsedMs);
     });

@@ -12,6 +12,16 @@ const titleField = element<HTMLInputElement>("title");
 const bodyField = element<HTMLTextAreaElement>("note");
 const searchField = element<HTMLInputElement>("search");
 const saveButton = element<HTMLButtonElement>("save-note");
+const phaseButton = element<HTMLButtonElement>("change-phase");
+const breakForm = element<HTMLFormElement>("break-form");
+const breakLength = element<HTMLSelectElement>("break-length");
+const customMinutes = element<HTMLInputElement>("break-minutes");
+const countdown = element("countdown");
+const focusTime = element("focus-time");
+const breakTime = element("break-time");
+const pausedTime = element("paused-time");
+const totalTime = element("total-time");
+const clockNote = element("clock-note");
 const finishButton = element<HTMLButtonElement>("finish");
 const clearDraft = element<HTMLButtonElement>("clear-draft");
 const notice = element("status");
@@ -23,6 +33,8 @@ let editDraft = "";
 let editSaving = false;
 let reading = 0;
 let saving = false;
+let notesPending = true;
+let clockInterval: number | undefined;
 
 document.body.classList.toggle("panel", panel);
 element("heading").textContent = panel ? "Quick note" : "Session archive";
@@ -44,18 +56,62 @@ function controls(): void {
   if (orphan) showStatus("The original session is closed. Copy this draft or clear it to continue.", true);
 }
 
-async function refresh(): Promise<void> {
+function setDuration(node: HTMLElement, ms: number | null, roundUp = false): void {
+  let value = "—";
+  if (ms !== null) {
+    const seconds = roundUp ? Math.ceil(ms / 1000) : Math.floor(ms / 1000);
+    const minutes = Math.floor(seconds / 60);
+    const pad = (n: number) => String(n).padStart(2, "0");
+    value = minutes >= 60 ? `${Math.floor(minutes / 60)}:${pad(minutes % 60)}:${pad(seconds % 60)}`
+      : `${minutes}:${pad(seconds % 60)}`;
+  }
+  if (node.textContent !== value) node.textContent = value;
+}
+
+function showClocks({ active: session, clock, breakRemainingMs: remaining }: import("./contracts").Snapshot): void {
+  window.clearInterval(clockInterval);
+  countdown.hidden = remaining === null;
+  clockNote.hidden = !clock?.partial;
+  if (!session) return;
+  const sampledAt = performance.now();
+  const tick = () => {
+    const delta = performance.now() - sampledAt;
+    const phase = session.phase;
+    setDuration(focusTime, clock && phase ? clock.focusMs + (phase === "focus" ? delta : 0) : null);
+    setDuration(pausedTime, clock && phase ? clock.pausedMs + (phase === "paused" ? delta : 0) : null);
+    setDuration(breakTime, clock && phase ? clock.breakMs + (phase === "break" ? Math.min(delta, remaining ?? 0) : 0) : null);
+    setDuration(totalTime, clock ? clock.totalMs + delta : null);
+    if (remaining !== null) setDuration(countdown, Math.max(0, remaining - delta), true);
+  };
+  tick();
+  if (clock || remaining !== null) clockInterval = window.setInterval(tick, 250);
+}
+
+async function refresh(phaseOnly = false): Promise<void> {
+  if (!phaseOnly) notesPending = true;
   const generation = ++reading;
   try {
     const result = await api.snapshot(panel ? "" : searchField.value);
     if (generation !== reading) return;
     if (!result.ok) { showStatus(result.error, true); return; }
+    const previous = active;
     active = result.value.active;
+    if (previous?.phase === "break" && previous.id === active?.id && active.phase === "focus") {
+      showStatus("Focus resumed.");
+    }
     startForm.hidden = Boolean(active);
     element("session").hidden = !active;
     element("session-name").textContent = active?.title ?? "";
+    showClocks(result.value);
+    breakForm.hidden = active?.phase !== "focus";
+    if (active) {
+      const labels = { focus: "Focus", paused: "Paused", break: "Break" };
+      element("phase-name").textContent = active.phase ? labels[active.phase] : "Phase unknown";
+      phaseButton.textContent = active.phase === "break" ? "End early" : active.phase === "focus" ? "Pause" : "Resume focus";
+    }
     controls();
-    if (panel) return;
+    if (panel || !notesPending) return;
+    notesPending = false;
     const list = element("notes");
     const cards = result.value.notes.map(note => {
       const row = document.createElement("li");
@@ -187,6 +243,37 @@ startForm.addEventListener("submit", async event => {
   button.disabled = false;
 });
 
+phaseButton.addEventListener("click", async () => {
+  if (!active || phaseButton.disabled) return;
+  phaseButton.disabled = true;
+  const phase = active.phase === "focus" ? "paused" : "focus";
+  if (await apply(api.changePhase({ sessionId: active.id, phase, expectedSequence: active.phaseSequence }))) {
+    showStatus(phase === "paused" ? "Session paused." : "Focus resumed.");
+  }
+  await refresh(true);
+  phaseButton.disabled = false;
+});
+
+breakLength.addEventListener("change", () => {
+  const custom = breakLength.value === "custom";
+  customMinutes.hidden = customMinutes.disabled = !custom;
+  customMinutes.required = custom;
+});
+
+breakForm.addEventListener("submit", async event => {
+  event.preventDefault();
+  if (active?.phase !== "focus") return;
+  const button = element<HTMLButtonElement>("start-break");
+  if (button.disabled) return;
+  button.disabled = true;
+  const minutes = breakLength.value === "custom" ? customMinutes.valueAsNumber : Number(breakLength.value);
+  if (await apply(api.startBreak({ sessionId: active.id, expectedSequence: active.phaseSequence, minutes }))) {
+    showStatus("Break started.");
+  }
+  await refresh(true);
+  button.disabled = false;
+});
+
 finishButton.addEventListener("click", async () => {
   if (!active) return;
   if (bodyField.value.trim()) { showStatus("Save or clear your draft before finishing this session.", true); return; }
@@ -237,6 +324,10 @@ bodyField.addEventListener("keydown", event => {
 });
 element("switch").addEventListener("click", () => { void apply(api.show(panel ? "archive" : "panel")); });
 searchField.addEventListener("input", () => void refresh());
-const unsubscribe = api.onChange(() => void refresh());
-window.addEventListener("pagehide", unsubscribe, { once: true });
+const unsubscribe = api.onChange(phaseOnly => void refresh(phaseOnly));
+document.addEventListener("visibilitychange", () => { if (!document.hidden) void refresh(true); });
+window.addEventListener("pagehide", () => {
+  window.clearInterval(clockInterval);
+  unsubscribe();
+}, { once: true });
 void refresh();
