@@ -52,6 +52,8 @@ Choose **Hide** in the panel or mini player to put it away. The session keeps ru
 
 The editor and mini player each remember their own size between launches. On Windows, macOS, and X11, both reopen at the last panel position. If you disconnect a monitor or change its scaling, the panel fits the available desktop, including the next time you open it. Expanding the mini player near a screen edge keeps the editor on the same display. On Wayland, the compositor controls window placement.
 
+An exclusive fullscreen app can cover the panel. On macOS the panel normally stays in its Space, and a fullscreen app may occupy a different Space. Switch back to the panel’s Space to reach it. On Windows, lock screens and UAC prompts that use the secure desktop temporarily replace the desktop containing the panel. Return to your desktop to continue typing. On Wayland, you can drag the panel by its title bar or use the note editor and session controls in the archive.
+
 ## Example: fictional CSV handoff
 
 A readable sample of the longer handoff story — original snip caption, decision to keep both orders, and a separately dated correction — lives in [`examples/csv-handoff/report.md`](examples/csv-handoff/report.md). Open that report alone and identify the decision and the correction (including which earlier event the correction references). All data there is invented. The snip graphic is a **design preview**, not a screenshot of a shipping feature.
@@ -62,6 +64,7 @@ A readable sample of the longer handoff story — original snip caption, decisio
 | --- | --- |
 | `npm run build` | Type-check and compile the TypeScript into `dist/`. |
 | `npm test` | Build and run the SQLite persistence, validation and retry tests in temporary profiles. |
+| `npm run test:panel` | Open Electron and check typing and shortcut save through a one-minute break. Requires a graphical desktop. |
 | `npm run package` | Produce a runnable application directory for the current platform under `out/`. |
 | `npm run make` | Produce a host-platform application ZIP under `out/make/`. |
 
