@@ -1,9 +1,10 @@
-import { app, BrowserWindow, dialog, ipcMain, powerMonitor, protocol, session } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, powerMonitor, protocol, screen, session } from "electron";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Reply, View } from "./contracts";
 import { HEARTBEAT_MS, InputError, Store } from "./store";
 import { prepareImage, type PreparedImage } from "./note-image";
+import { fitPanelToDisplay, watchPanelDisplay } from "./panel-bounds";
 
 const windows = new Map<View, BrowserWindow>();
 const draftImages = new WeakMap<BrowserWindow, { sessionId: string; image: PreparedImage }>();
@@ -15,6 +16,7 @@ let wakeRetry: NodeJS.Timeout | undefined;
 const page = join(__dirname, "../ui/index.html");
 let miniPanel = false;
 let panelSize = { width: 390, height: 540 };
+const canPositionPanel = process.platform !== "linux" || process.env.XDG_SESSION_TYPE === "x11";
 
 function showWindow(view: View, mini = false): BrowserWindow {
   const existing = windows.get(view);
@@ -27,7 +29,9 @@ function showWindow(view: View, mini = false): BrowserWindow {
       }
       miniPanel = mini;
       existing.setMinimumSize(330, mini ? 180 : 320);
-      existing.setSize(mini ? 375 : panelSize.width, mini ? 225 : panelSize.height);
+      const size = mini ? { width: 375, height: 225 } : panelSize;
+      if (canPositionPanel) fitPanelToDisplay(existing, screen, size);
+      else existing.setSize(size.width, size.height);
       existing.webContents.send("window:mini-changed", mini);
     }
     existing.show();
@@ -42,13 +46,14 @@ function showWindow(view: View, mini = false): BrowserWindow {
     width: compact ? (mini ? 375 : panelSize.width) : 880, height: compact ? (mini ? 225 : panelSize.height) : 760,
     minWidth: compact ? 330 : 470, minHeight: compact ? (mini ? 180 : 320) : 480,
     show: false, backgroundColor: "#f5f0e5", autoHideMenuBar: true,
-    alwaysOnTop: compact && (process.platform !== "linux" || process.env.XDG_SESSION_TYPE === "x11"),
+    alwaysOnTop: compact && canPositionPanel,
     webPreferences: {
       preload: join(__dirname, "preload.js"),
       sandbox: true, contextIsolation: true, nodeIntegration: false,
     },
   });
   windows.set(view, win);
+  if (compact && canPositionPanel) watchPanelDisplay(win, screen);
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   win.webContents.on("will-navigate", event => event.preventDefault());
   win.once("ready-to-show", () => win.show());
