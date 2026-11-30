@@ -10,6 +10,13 @@ export interface UnverifiedTime {
   unknownIntervals: number;
 }
 
+export interface UnobservedInterruption {
+  lastObservedAt: string | null;
+  observedAgainAt: string;
+  observation: "unclean-restart" | "heartbeat-gap";
+  unverifiedMs: number | null;
+}
+
 export interface SleepInterruption {
   suspendedAt: string;
   observedAgainAt: string;
@@ -84,11 +91,11 @@ export interface ArchiveQuery {
 
 // Events written before timed breaks have no break total.
 type HistoricalTotals = Omit<PhaseTotals, "breakMs"> & { breakMs?: number };
-export type BreakEndReason = "expired" | "early" | "finish" | "overdue-on-reopen" | "interrupted-by-sleep" | "missed-during-interruption";
+export type BreakEndReason = "expired" | "early" | "finish" | "overdue-on-reopen" | "unobserved-interruption" | "interrupted-by-sleep" | "missed-during-interruption";
 
 export type SessionEventData =
   | { kind: "session.started"; payload: { title: string } }
-  | { kind: "session.paused"; payload: HistoricalTotals & { interruption?: SleepInterruption } }
+  | { kind: "session.paused"; payload: HistoricalTotals & { interruption?: SleepInterruption | UnobservedInterruption } }
   | { kind: "session.resumed"; payload: HistoricalTotals }
   | { kind: "break.started"; payload: PhaseTotals & { durationMs: number; deadlineAt: string } }
   | { kind: "break.ended"; payload: PhaseTotals & {

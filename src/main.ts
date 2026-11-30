@@ -2,7 +2,7 @@ import { app, BrowserWindow, dialog, ipcMain, powerMonitor, protocol, session } 
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Reply, View } from "./contracts";
-import { InputError, Store } from "./store";
+import { HEARTBEAT_MS, InputError, Store } from "./store";
 import { prepareImage, type PreparedImage } from "./note-image";
 
 const windows = new Map<View, BrowserWindow>();
@@ -127,7 +127,12 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   app.on("second-instance", () => { if (app.isReady() && store) showWindow("archive"); });
   app.whenReady().then(() => {
-    const db = new Store(join(app.getPath("userData"), "session-tape.sqlite"));
+    const db = new Store(join(app.getPath("userData"), "session-tape.sqlite"), undefined, {
+      onPhaseChange() {
+        clearTimeout(breakTimeout);
+        notifyWindows(true);
+      },
+    });
     store = db;
     powerMonitor.on("suspend", () => {
       clearTimeout(breakTimeout);
@@ -140,7 +145,7 @@ if (!app.requestSingleInstanceLock()) {
       notifyWindows(true);
     });
     powerMonitor.on("resume", () => handleWake(db));
-    checkpointTimer = setInterval(() => checkpoint("heartbeat"), 15_000);
+    checkpointTimer = setInterval(() => checkpoint("heartbeat"), HEARTBEAT_MS);
     protocol.handle("note-image", request => {
       const match = /^note-image:\/\/saved\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/(thumb|full)$/.exec(request.url);
       const image = match && db.noteImage(match[1], match[2] === "thumb");

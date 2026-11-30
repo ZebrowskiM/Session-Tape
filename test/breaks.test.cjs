@@ -227,7 +227,7 @@ test("a reopened total uses the last timed note without assigning its offset to 
   assert.deepEqual(s.db.snapshot("").clock, { focusMs: 14000, breakMs: 0, pausedMs: 3000, totalMs: 24000, partial: true });
 });
 
-test("a heartbeat survives repeated crashes without replaying a phase or counting downtime", t => {
+test("opening storage connections preserves a heartbeat without claiming the desktop clock", t => {
   const s = setup(t);
   s.setTime(15000);
   s.db.checkpoint("heartbeat");

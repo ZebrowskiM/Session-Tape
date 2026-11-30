@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import type { ArchiveQuery, BreakEndReason, BreakRequest, Note, NoteVersion, PhaseChange, PhaseTarget, PhaseTotals, Session, SessionEvent, SessionEventData, SessionEventPage, Snapshot, UnverifiedTime } from "./contracts";
+import type { ArchiveQuery, BreakEndReason, BreakRequest, Note, NoteVersion, PhaseChange, PhaseTarget, PhaseTotals, Session, SessionEvent, SessionEventData, SessionEventPage, Snapshot, SleepInterruption, UnobservedInterruption, UnverifiedTime } from "./contracts";
 import { saveMigrationSnapshot } from "./migration-snapshot";
 import { migrateSessionEvents, phaseEventKinds } from "./session-events";
 import type { PreparedImage } from "./note-image";
@@ -9,9 +9,18 @@ export { InputError } from "./input-error";
 
 const CURRENT_SCHEMA_VERSION = 9;
 const EVENT_PAGE_SIZE = 100;
+export const HEARTBEAT_MS = 15_000;
+const GAP_MS = 2 * HEARTBEAT_MS;
 
 type CheckpointSource = "transition" | "heartbeat" | "quit" | "suspend";
 type Observation = { at: Date; now: number };
+
+interface Checkpoint {
+  observed_at: string;
+  phase_ms: number;
+  total_ms: number;
+  source: CheckpointSource;
+}
 
 interface BreakTimer {
   deadline: number; // Monotonic time in this process.
@@ -65,33 +74,66 @@ export class Store {
   // Freeze at the first power notification, even if SQLite needs a retry.
   private sleep: { sessionId: string; sequence: number; suspended: Observation; woke?: Observation } | null = null;
 
-  constructor(path: string, private readonly monotonicNow: () => number = () => performance.now()) {
+  private lastSample?: Observation;
+
+  // Only the single-instance desktop process can interpret an open archive as a process restart.
+  constructor(path: string, private readonly monotonicNow: () => number = () => performance.now(),
+              private readonly clockOwner?: { onPhaseChange(): void }) {
     this.db = new DatabaseSync(path);
     try {
       this.db.exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;");
       this.upgradeCopyPath = this.upgrade();
-      // Restart from the last observation. Wall time between processes is unknown.
-      const active = this.active();
-      if (active) {
-        const now = Math.floor(this.monotonicNow());
-        const saved = this.db.prepare(`SELECT phase_ms, total_ms, source FROM session_checkpoints
-          WHERE session_id = ? AND phase_sequence = ?`).get(active.id, active.phaseSequence);
-        const minimum = this.recoveredTotal(active, saved ? Number(saved.total_ms) : undefined);
-        this.clockOrigin = { sessionId: active.id, monotonicMs: now, recoveredMinimumMs: minimum };
-        this.phaseAnchor = { sessionId: active.id, sequence: active.phaseSequence, at: now,
-          carriedMs: Number(saved?.phase_ms ?? 0) };
-        if (saved?.source === "suspend") {
-          this.transaction("write", () => this.recoverSleep(active.id, { now, at: new Date() }, "reopen"));
-        } else if (active.phase === "break") {
-          this.phaseAnchor.timer = this.breakTimer(active, now, new Date());
-          if (this.phaseAnchor.timer.overdueOnOpen) this.expireBreak();
-        }
-      }
+      this.transaction(this.clockOwner ? "write" : "read", () => this.restoreClock());
     } catch (error) {
-      // Closing rolls back any uncommitted migration.
       this.db.close();
       throw error;
     }
+  }
+
+  private sample(): Observation {
+    return { now: Math.floor(this.monotonicNow()), at: new Date() };
+  }
+
+  private restoreClock(): void {
+    const active = this.active();
+    if (!active) return;
+    const end = this.sample();
+    const saved = this.readCheckpoint(active);
+    if (saved?.source === "suspend") {
+      this.recoverSleep(active.id, end, "reopen");
+      return;
+    }
+    const minimum = this.recoveredTotal(active, saved?.total_ms);
+    const sinceSaved = saved ? end.at.getTime() - Date.parse(saved.observed_at) : NaN;
+    // An immediate relaunch of the same recovery must not append another pause. A later outage is a new gap.
+    const alreadyRecovered = saved?.phase_ms === 0 && active.phase === "paused" && sinceSaved >= 0 && sinceSaved < GAP_MS
+      && this.db.prepare(`SELECT 1 FROM session_events WHERE session_id = ? AND sequence = ?
+        AND json_type(payload, '$.interruption') = 'object'`).get(active.id, active.phaseSequence);
+    if (this.clockOwner && saved?.source !== "quit" && !alreadyRecovered) {
+      // Older releases could commit a timed note after the last checkpoint. Its time is already in minimum.
+      const latest = this.db.prepare(`SELECT occurred_at FROM session_events WHERE session_id = ?
+        AND sequence >= ? AND sequence_source = 'recorded' AND (? IS NULL OR elapsed_ms > ?)
+        ORDER BY sequence DESC LIMIT 1`).get(active.id, active.phaseSequence, saved?.total_ms ?? null, saved?.total_ms ?? null);
+      const lastAt = latest ? String(latest.occurred_at) : saved?.observed_at ?? null;
+      const wallMs = lastAt === null ? NaN : end.at.getTime() - Date.parse(lastAt);
+      const rolledBack = latest && saved && Date.parse(String(latest.occurred_at)) < Date.parse(saved.observed_at);
+      this.recordInterruption(active, saved?.phase_ms ?? 0, minimum, end, {
+        observation: "unclean-restart", lastObservedAt: lastAt, observedAgainAt: end.at.toISOString(),
+        unverifiedMs: wallMs >= 0 && !rolledBack ? wallMs : null,
+      });
+      return;
+    }
+    this.clockOrigin = { sessionId: active.id, monotonicMs: end.now, recoveredMinimumMs: minimum };
+    this.phaseAnchor = { sessionId: active.id, sequence: active.phaseSequence, at: end.now, carriedMs: saved?.phase_ms ?? 0 };
+    this.lastSample = end;
+    if (active.phase === "break") {
+      this.phaseAnchor.timer = this.breakTimer(active, end.now, end.at);
+      if (this.settleBreak(active, end.now, end.at)) {
+        this.observePhase(this.active(), end.now, end.at, "transition");
+        return;
+      }
+    }
+    if (this.clockOwner && saved?.source === "quit") this.observePhase(active, end.now, end.at, "heartbeat");
   }
 
   private upgrade(): string | null {
@@ -190,6 +232,7 @@ export class Store {
   private transaction<T>(mode: "read" | "write", action: () => T): T {
     const originalAnchor = this.phaseAnchor;
     const originalClock = this.clockOrigin;
+    const originalSample = this.lastSample;
     this.db.exec(mode === "write" ? "BEGIN IMMEDIATE" : "BEGIN");
     try {
       const result = action();
@@ -198,6 +241,7 @@ export class Store {
     } catch (error) {
       this.phaseAnchor = originalAnchor;
       this.clockOrigin = originalClock;
+      this.lastSample = originalSample;
       if (this.db.isTransaction) this.db.exec("ROLLBACK");
       throw error;
     }
@@ -340,9 +384,10 @@ export class Store {
 
   // A save, phase command or Finish can reach the write lock before the scheduled callback.
   private writeTimed<T>(action: (active: Session | null, now: number, at: Date, expired: boolean) => T): T {
+    this.checkContinuity();
     return this.transaction("write", () => {
       const active = this.active();
-      if (this.sleep || (active && this.sleepCheckpoint(active))) {
+      if (this.sleep || (active && this.readCheckpoint(active)?.source === "suspend")) {
         throw new InputError("Session timing will be available after wake recovery.");
       }
       const now = Math.floor(this.monotonicNow());
@@ -351,13 +396,14 @@ export class Store {
       const expired = this.settleBreak(active, now, at);
       const result = action(expired ? this.active() : active, now, at, expired);
       if (previous !== this.phaseAnchor) this.observePhase(this.active(), now, at, "transition");
+      else if (this.clockOwner) this.observePhase(this.active(), now, at, "heartbeat");
       return result;
     });
   }
 
-  private saveCheckpoint(id: string, sequence: number, at: Date, source: CheckpointSource,
+  private saveCheckpoint(id: string, sequence: number, sample: Observation, source: CheckpointSource,
                          phaseMs: number, totalMs: number): void {
-    this.db.prepare(`INSERT INTO session_checkpoints(session_id, phase_sequence, observed_at, source, phase_ms, total_ms)
+    const result = this.db.prepare(`INSERT INTO session_checkpoints(session_id, phase_sequence, observed_at, source, phase_ms, total_ms)
       VALUES (?, ?, ?, ?, ?, ?)
       ON CONFLICT(session_id) DO UPDATE SET phase_sequence=excluded.phase_sequence, observed_at=excluded.observed_at,
         source=excluded.source, phase_ms=CASE WHEN excluded.phase_sequence = phase_sequence
@@ -365,7 +411,8 @@ export class Store {
       WHERE excluded.phase_sequence > phase_sequence OR (excluded.phase_sequence = phase_sequence
         AND session_checkpoints.source != 'suspend' AND (excluded.source = 'suspend'
           OR (excluded.phase_ms >= phase_ms AND excluded.total_ms >= total_ms)))`)
-      .run(id, sequence, at.toISOString(), source, phaseMs, totalMs);
+      .run(id, sequence, sample.at.toISOString(), source, phaseMs, totalMs);
+    if (result.changes) this.lastSample = sample;
   }
 
   private observePhase(active: Session | null, now: number, at: Date, source: CheckpointSource): void {
@@ -377,22 +424,54 @@ export class Store {
     const measured = active.focusMs + active.breakMs + active.pausedMs + phaseMs;
     const totalMs = origin?.sessionId === active.id
       ? Math.max(measured, (origin.recoveredMinimumMs ?? 0) + now - origin.monotonicMs) : measured;
-    this.saveCheckpoint(active.id, active.phaseSequence, at, source, phaseMs, totalMs);
+    this.saveCheckpoint(active.id, active.phaseSequence, { now, at }, source, phaseMs, totalMs);
   }
 
   checkpoint(source: "heartbeat" | "quit"): void {
     if (!this.phaseAnchor || this.sleep) return;
-    this.transaction("write", () => this.observePhase(this.active(), Math.floor(this.monotonicNow()), new Date(), source));
+    if (this.checkContinuity() && source === "heartbeat") return;
+    const expired = this.transaction("write", () => {
+      const { now, at } = this.sample();
+      const active = this.active();
+      const settled = !!this.clockOwner && this.settleBreak(active, now, at);
+      this.observePhase(settled ? this.active() : active, now, at, source);
+      return settled;
+    });
+    if (expired) this.clockOwner?.onPhaseChange();
   }
 
-  private sleepCheckpoint(active: Session) {
-    return this.db.prepare(`SELECT observed_at, phase_ms, total_ms FROM session_checkpoints
-      WHERE session_id = ? AND phase_sequence = ? AND source = 'suspend'`).get(active.id, active.phaseSequence);
+  private readCheckpoint(active: Session): Checkpoint | undefined {
+    return this.db.prepare(`SELECT observed_at, phase_ms, total_ms, source FROM session_checkpoints
+      WHERE session_id = ? AND phase_sequence = ?`).get(active.id, active.phaseSequence) as unknown as Checkpoint | undefined;
+  }
+
+  private checkContinuity(): boolean {
+    const last = this.lastSample;
+    if (!this.clockOwner || !last || !this.phaseAnchor || this.sleep) return false;
+    const end = this.sample();
+    const wallMs = end.at.getTime() - last.at.getTime();
+    const monotonicMs = end.now - last.now;
+    if (Math.max(Math.abs(wallMs), monotonicMs) < GAP_MS) return false;
+    const changed = this.transaction("write", () => {
+      const active = this.active();
+      const anchor = this.phaseAnchor;
+      if (!active || active.id !== anchor?.sessionId || active.phaseSequence !== anchor.sequence) return false;
+      const saved = this.readCheckpoint(active);
+      if (!saved || saved.source === "suspend") return false;
+      const duration = wallMs >= 0 && Math.abs(wallMs - monotonicMs) < HEARTBEAT_MS ? wallMs : null;
+      this.recordInterruption(active, saved.phase_ms, saved.total_ms, end, {
+        observation: "heartbeat-gap", lastObservedAt: last.at.toISOString(),
+        observedAgainAt: end.at.toISOString(), unverifiedMs: duration,
+      });
+      return true;
+    });
+    if (changed) this.clockOwner.onPhaseChange();
+    return changed;
   }
 
   private saveSuspend(sessionId: string, sequence: number, { now, at }: Observation): void {
     let active = this.active();
-    if (active?.id !== sessionId || active.phaseSequence !== sequence || this.sleepCheckpoint(active)) return;
+    if (active?.id !== sessionId || active.phaseSequence !== sequence || this.readCheckpoint(active)?.source === "suspend") return;
     if (this.settleBreak(active, now, at)) active = this.active();
     this.observePhase(active, now, at, "suspend");
   }
@@ -404,6 +483,7 @@ export class Store {
       return;
     }
     if (!this.phaseAnchor) return;
+    this.checkContinuity();
     const suspended = { now: Math.floor(this.monotonicNow()), at: new Date() };
     const { sessionId, sequence } = this.phaseAnchor;
     this.sleep = { sessionId, sequence, suspended };
@@ -412,7 +492,7 @@ export class Store {
 
   wake(): boolean {
     const sleep = this.sleep;
-    if (!sleep) return false;
+    if (!sleep) return this.checkContinuity();
     const woke = sleep.woke ??= { now: Math.floor(this.monotonicNow()), at: new Date() };
     const recovered = this.transaction("write", () => {
       this.saveSuspend(sleep.sessionId, sleep.sequence, sleep.suspended);
@@ -425,31 +505,36 @@ export class Store {
   private recoverSleep(id: string, { now, at }: Observation, observation: "resume" | "reopen", expectedStart?: Date): boolean {
     const active = this.active();
     if (active?.id !== id) return false;
-    const saved = this.sleepCheckpoint(active);
-    if (!saved || (expectedStart && saved.observed_at !== expectedStart.toISOString())) return false;
-    const suspendedAt = String(saved.observed_at);
-    const start = Date.parse(suspendedAt);
-    const duration = at.getTime() - start;
-    const observedAgainAt = at.toISOString();
-    const interruption = { suspendedAt, observedAgainAt, observation, unverifiedMs: duration >= 0 ? duration : null };
-    const minimum = this.recoveredTotal(active, Number(saved.total_ms));
+    const saved = this.readCheckpoint(active);
+    if (saved?.source !== "suspend" || (expectedStart && saved.observed_at !== expectedStart.toISOString())) return false;
+    const duration = at.getTime() - Date.parse(saved.observed_at);
+    this.recordInterruption(active, saved.phase_ms, this.recoveredTotal(active, saved.total_ms), { now, at }, {
+      suspendedAt: saved.observed_at, observedAgainAt: at.toISOString(), observation, unverifiedMs: duration >= 0 ? duration : null,
+    });
+    return true;
+  }
+
+  private recordInterruption(active: Session, carriedMs: number, minimum: number, { now, at }: Observation,
+                             interruption: SleepInterruption | UnobservedInterruption): void {
+    const id = active.id;
+    const observedSleep = "suspendedAt" in interruption;
+    const lastAt = observedSleep ? interruption.suspendedAt : interruption.lastObservedAt;
     this.clockOrigin = { sessionId: id, monotonicMs: now, recoveredMinimumMs: minimum };
-    this.phaseAnchor = { sessionId: id, sequence: active.phaseSequence, at: now, carriedMs: Number(saved.phase_ms) };
+    this.phaseAnchor = { sessionId: id, sequence: active.phaseSequence, at: now, carriedMs };
     const totals = this.phaseTotals(active, now);
     if (active.phase === "break") {
       const deadline = Date.parse(active.breakDeadlineAt!);
-      const missed = start < deadline && deadline <= at.getTime();
+      const missed = interruption.unverifiedMs !== null && lastAt !== null && Date.parse(lastAt) < deadline && deadline <= at.getTime();
       this.appendEvent(`${id}:break-end:${active.phaseSequence}`, id, at, {
         kind: "break.ended", payload: { ...totals, startSequence: active.phaseSequence,
-          reason: missed ? "missed-during-interruption" : "interrupted-by-sleep",
-          effectiveAt: missed ? active.breakDeadlineAt! : suspendedAt, processedAt: observedAgainAt },
+          reason: missed ? "missed-during-interruption" : observedSleep ? "interrupted-by-sleep" : "unobserved-interruption",
+          effectiveAt: missed ? active.breakDeadlineAt! : lastAt ?? at.toISOString(), processedAt: interruption.observedAgainAt },
       }, "paused", null);
     }
     const sequence = this.appendEvent(randomUUID(), id, at,
       { kind: "session.paused", payload: { ...totals, interruption } }, "paused", null);
     this.phaseAnchor = { sessionId: id, sequence, at: now };
-    this.saveCheckpoint(id, sequence, at, "transition", 0, minimum);
-    return true;
+    this.saveCheckpoint(id, sequence, { now, at }, "transition", 0, minimum);
   }
 
   private unverifiedTime(id: string): UnverifiedTime | undefined {
@@ -461,6 +546,7 @@ export class Store {
   }
 
   snapshot(rawQuery: unknown): Snapshot {
+    this.checkContinuity();
     const options = rawQuery && typeof rawQuery === "object" ? rawQuery as Partial<ArchiveQuery> : null;
     const query = textField(options ? options.search : rawQuery, "search term", 200, true);
     if (!options) return this.transaction("read", () => this.readSnapshot(query));
@@ -542,7 +628,7 @@ export class Store {
         .run(sessionId, title, at.toISOString());
       this.appendEvent(sessionId + ":start", sessionId, at,
         { kind: "session.started", payload: { title } }, "focus", 0);
-      this.saveCheckpoint(sessionId, 1, at, "transition", 0, 0);
+      this.saveCheckpoint(sessionId, 1, { now: monotonicMs, at }, "transition", 0, 0);
       return { sessionId, monotonicMs };
     });
     this.clockOrigin = origin;
