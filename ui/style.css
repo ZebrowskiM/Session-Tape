@@ -68,6 +68,7 @@ button:disabled { opacity: .55; cursor: wait; }
 .panel .session-head h2 { font-size: 16px; }
 .panel #status { margin-bottom: 0; }
 .window-controls { display: flex; gap: 6px; }
+.panel .window-controls { flex-wrap: wrap; justify-content: flex-end; }
 .panel .window-controls button { padding: 6px 8px; }
 .panel .wordmark span, .mini #heading, .mini #note-form, .mini #break-form { display: none; }
 .mini header, .mini main { padding: 5px 10px; }

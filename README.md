@@ -48,6 +48,8 @@ The archive starts at **10 notes per page**, newest first. **Session** restricts
 
 Choose **Mini player** to keep the session clocks and pause/resume control in a separate window while the archive is minimized. **Expand panel** brings back the note editor and its draft. The panel requests always-on-top on Windows, macOS, and Linux X11. On Wayland it remains a separate movable window.
 
+Choose **Hide** in the panel or mini player to put it away. The session keeps running and the window retains unsaved text and images. Choose **Show panel** from the Session Tape system tray or macOS menu bar icon to return to the same window and mode. You can also use **Open panel** in the archive to return directly to the editor. On desktops without a visible tray icon, launching Session Tape again brings the archive forward.
+
 The editor and mini player each remember their own size between launches. On Windows, macOS, and X11, both reopen at the last panel position. If you disconnect a monitor or change its scaling, the panel fits the available desktop, including the next time you open it. Expanding the mini player near a screen edge keeps the editor on the same display. On Wayland, the compositor controls window placement.
 
 ## Example: fictional CSV handoff

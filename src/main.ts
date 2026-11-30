@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, powerMonitor, protocol, screen, session } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, powerMonitor, protocol, screen, session, Tray } from "electron";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Reply, View } from "./contracts";
@@ -17,6 +17,7 @@ let wakeRetry: NodeJS.Timeout | undefined;
 const page = join(__dirname, "../ui/index.html");
 let miniPanel = false;
 let placement: PanelPlacement;
+let tray: Tray | undefined;
 const canPositionPanel = process.platform !== "linux" || process.env.XDG_SESSION_TYPE === "x11";
 
 function showWindow(view: View, mini = false): BrowserWindow {
@@ -83,6 +84,23 @@ function showWindow(view: View, mini = false): BrowserWindow {
 
 function notifyWindows(phaseOnly: boolean): void {
   for (const win of windows.values()) win.webContents.send("archive:changed", phaseOnly);
+}
+
+function installTray(): void {
+  try {
+    tray = new Tray(join(__dirname, "../ui/tray.png"));
+    tray.setToolTip("Session Tape");
+    tray.setContextMenu(Menu.buildFromTemplate([
+      { label: "Show panel", click: () => showWindow("panel", windows.has("panel") && miniPanel) },
+      { label: "Open archive", click: () => showWindow("archive") },
+      { type: "separator" },
+      { label: "Quit Session Tape", click: () => app.quit() },
+    ]));
+  } catch (error) {
+    tray?.destroy();
+    tray = undefined;
+    console.warn("Could not install the Session Tape tray icon.", error);
+  }
 }
 
 function checkpoint(source: "heartbeat" | "quit"): void {
@@ -203,7 +221,13 @@ if (!app.requestSingleInstanceLock()) {
       showWindow(view === "mini" ? "panel" : view, view === "mini");
     });
     register("window:is-mini", (_input, win) => win === windows.get("panel") && miniPanel);
+    register("window:hide-panel", (_input, win) => {
+      if (win !== windows.get("panel")) throw new InputError("Only the panel can hide itself.");
+      if (!tray && !windows.has("archive")) win.minimize();
+      else win.hide();
+    });
     const archive = showWindow("archive");
+    installTray();
     const copy = db.upgradeCopyPath;
     if (copy) {
       archive.once("ready-to-show", () => {
@@ -225,6 +249,7 @@ if (!app.requestSingleInstanceLock()) {
   });
   app.on("window-all-closed", () => app.quit());
   app.on("will-quit", () => {
+    tray?.destroy();
     clearTimeout(breakTimeout);
     clearTimeout(wakeRetry);
     clearInterval(checkpointTimer);

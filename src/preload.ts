@@ -13,6 +13,7 @@ const bridge: SessionTape = {
   addNote: note => ipcRenderer.invoke("note:add", note),
   editNote: note => ipcRenderer.invoke("note:edit", note),
   show: view => ipcRenderer.invoke("window:show", view),
+  hidePanel: () => ipcRenderer.invoke("window:hide-panel"),
   isMini: () => ipcRenderer.invoke("window:is-mini"),
   onMiniChange: listener => {
     const notify = (_event: Electron.IpcRendererEvent, mini: boolean) => listener(mini);

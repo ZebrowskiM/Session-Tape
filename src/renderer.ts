@@ -64,6 +64,9 @@ element("mini-mode").addEventListener("click", () => { void apply(api.show(mini 
 document.body.classList.toggle("panel", panel);
 element("heading").textContent = panel ? "Quick note" : "Session archive";
 element("switch").textContent = panel ? "Open archive" : "Open panel";
+const hidePanel = element<HTMLButtonElement>("hide-panel");
+hidePanel.hidden = !panel;
+hidePanel.addEventListener("click", () => { void apply(api.hidePanel()); });
 element("archive").hidden = panel;
 finishButton.hidden = panel;
 element("shortcut").textContent = /mac/i.test(navigator.platform) ? "⌘ + Enter" : "Ctrl + Enter";
