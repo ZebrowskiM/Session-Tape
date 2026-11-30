@@ -5,6 +5,7 @@ import type { Reply, View } from "./contracts";
 import { HEARTBEAT_MS, InputError, Store } from "./store";
 import { prepareImage, type PreparedImage } from "./note-image";
 import { fitPanelToDisplay, watchPanelDisplay } from "./panel-bounds";
+import { PanelPlacement } from "./panel-placement";
 
 const windows = new Map<View, BrowserWindow>();
 const draftImages = new WeakMap<BrowserWindow, { sessionId: string; image: PreparedImage }>();
@@ -15,7 +16,7 @@ let checkpointTimer: NodeJS.Timeout | undefined;
 let wakeRetry: NodeJS.Timeout | undefined;
 const page = join(__dirname, "../ui/index.html");
 let miniPanel = false;
-let panelSize = { width: 390, height: 540 };
+let placement: PanelPlacement;
 const canPositionPanel = process.platform !== "linux" || process.env.XDG_SESSION_TYPE === "x11";
 
 function showWindow(view: View, mini = false): BrowserWindow {
@@ -23,13 +24,10 @@ function showWindow(view: View, mini = false): BrowserWindow {
   if (existing) {
     if (existing.isMinimized()) existing.restore();
     if (view === "panel" && miniPanel !== mini) {
-      if (mini) {
-        const [width, height] = existing.getSize();
-        panelSize = { width, height };
-      }
+      placement.remember(existing, miniPanel);
       miniPanel = mini;
       existing.setMinimumSize(330, mini ? 180 : 320);
-      const size = mini ? { width: 375, height: 225 } : panelSize;
+      const size = placement.size(mini);
       if (canPositionPanel) fitPanelToDisplay(existing, screen, size);
       else existing.setSize(size.width, size.height);
       existing.webContents.send("window:mini-changed", mini);
@@ -43,7 +41,7 @@ function showWindow(view: View, mini = false): BrowserWindow {
   if (compact) miniPanel = mini;
   const win = new BrowserWindow({
     title: compact ? "Session Tape · Quick note" : "Session Tape",
-    width: compact ? (mini ? 375 : panelSize.width) : 880, height: compact ? (mini ? 225 : panelSize.height) : 760,
+    ...(compact ? placement.openingBounds(mini, screen) : { width: 880, height: 760 }),
     minWidth: compact ? 330 : 470, minHeight: compact ? (mini ? 180 : 320) : 480,
     show: false, backgroundColor: "#f5f0e5", autoHideMenuBar: true,
     alwaysOnTop: compact && canPositionPanel,
@@ -53,7 +51,23 @@ function showWindow(view: View, mini = false): BrowserWindow {
     },
   });
   windows.set(view, win);
-  if (compact && canPositionPanel) watchPanelDisplay(win, screen);
+  if (compact) {
+    if (canPositionPanel) watchPanelDisplay(win, screen);
+    let saveTimer: NodeJS.Timeout | undefined;
+    const save = () => {
+      clearTimeout(saveTimer);
+      placement.remember(win, miniPanel);
+      placement.save();
+    };
+    const scheduleSave = () => {
+      clearTimeout(saveTimer);
+      saveTimer = setTimeout(save, 300);
+    };
+    win.on("move", scheduleSave);
+    win.on("resize", scheduleSave);
+    win.on("close", save);
+    win.once("closed", () => clearTimeout(saveTimer));
+  }
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   win.webContents.on("will-navigate", event => event.preventDefault());
   win.once("ready-to-show", () => win.show());
@@ -132,6 +146,7 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   app.on("second-instance", () => { if (app.isReady() && store) showWindow("archive"); });
   app.whenReady().then(() => {
+    placement = new PanelPlacement(join(app.getPath("userData"), "panel-placement.json"), canPositionPanel);
     const db = new Store(join(app.getPath("userData"), "session-tape.sqlite"), undefined, {
       onPhaseChange() {
         clearTimeout(breakTimeout);

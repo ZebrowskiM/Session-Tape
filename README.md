@@ -48,7 +48,7 @@ The archive starts at **10 notes per page**, newest first. **Session** restricts
 
 Choose **Mini player** to keep the session clocks and pause/resume control in a separate window while the archive is minimized. **Expand panel** brings back the note editor and its draft. The panel requests always-on-top on Windows, macOS, and Linux X11. On Wayland it remains a separate movable window.
 
-If you disconnect a monitor or change its scaling, the open panel adjusts to fit the available desktop on Windows, macOS, and X11. Expanding the mini player near a screen edge keeps the editor on the same display. On Wayland, the compositor controls window placement.
+The editor and mini player each remember their own size between launches. On Windows, macOS, and X11, both reopen at the last panel position. If you disconnect a monitor or change its scaling, the panel fits the available desktop, including the next time you open it. Expanding the mini player near a screen edge keeps the editor on the same display. On Wayland, the compositor controls window placement.
 
 ## Example: fictional CSV handoff
 

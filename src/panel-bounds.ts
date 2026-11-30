@@ -1,20 +1,24 @@
-import type { BrowserWindow, Screen, Size } from "electron";
+import type { BrowserWindow, Rectangle, Screen, Size } from "electron";
 
-export function fitPanelToDisplay(win: BrowserWindow, screen: Screen, size?: Size): void {
-  const current = win.getBounds();
+export function fitPanelBounds(current: Rectangle, screen: Screen, size: Size = current): Rectangle {
   // Pick the display before expanding the mini player. The larger rectangle
   // could otherwise overlap a different monitor. Both rectangles use DIPs.
   const area = screen.getDisplayMatching(current).workArea;
   if (area.width <= 0 || area.height <= 0) {
-    if (size) win.setSize(size.width, size.height);
-    return;
+    return { ...current, ...size };
   }
-  const width = Math.min(size?.width ?? current.width, area.width);
-  const height = Math.min(size?.height ?? current.height, area.height);
+  const width = Math.min(size.width, area.width);
+  const height = Math.min(size.height, area.height);
   const x = Math.max(area.x, Math.min(current.x, area.x + area.width - width));
   const y = Math.max(area.y, Math.min(current.y, area.y + area.height - height));
-  if (x !== current.x || y !== current.y || width !== current.width || height !== current.height) {
-    win.setBounds({ x, y, width, height });
+  return { x, y, width, height };
+}
+
+export function fitPanelToDisplay(win: BrowserWindow, screen: Screen, size?: Size): void {
+  const current = win.getBounds();
+  const next = fitPanelBounds(current, screen, size);
+  if (next.x !== current.x || next.y !== current.y || next.width !== current.width || next.height !== current.height) {
+    win.setBounds(next);
   }
 }
 
