@@ -26,9 +26,15 @@ Use **Pause** or **Resume focus** in either window. During focus, choose 5, 10, 
 
 Both windows show live **Focus**, **Break**, **Paused**, and **Total elapsed** clocks. Total elapsed advances across all phases. During a break, **Break** counts time spent on breaks so far, while the countdown shows time left on the current break.
 
-Notes and edits carry the phase in which you saved them. Each phase change checkpoints measured focus, break and pause time. A break end records its reason, its effective time and the time the app processed it. Reopening before the deadline restores the remaining countdown. Reopening after the deadline records the overdue break and leaves the session paused until you resume. Time while the app was closed is excluded from the measured totals.
+Notes and edits carry the phase in which you saved them. Each phase change checkpoints measured focus, break and pause time. A break end records its reason, its effective time and the time the app processed it. After an orderly quit, reopening before the deadline restores the remaining countdown. Reopening after that deadline records the overdue break and leaves the session paused until you resume. Time while the app was closed is excluded from the measured totals.
 
-After reopening, the clocks show measured minimums. Total elapsed includes the saved phase times and any additional time the last timestamped event measured beyond its phase checkpoint. A dash means the archive has no measurement for that phase.
+While a session is open, the app saves one clock checkpoint every 15 seconds, when you save a note or change phase, when the OS signals sleep, and when you quit normally. These updates share a single database row and do not add entries to the timeline. Finishing the session saves its final totals and removes the checkpoint.
+
+After reopening, the focus, break, and pause clocks show measured minimums. They retain the last saved measurement for the active phase. A later timestamped note can raise the total elapsed minimum. After an unexpected exit, the session reopens paused. The log records the interval from the last saved observation to reopening as unverified. Older archives without a trustworthy observation show an unknown duration. A dash means the archive has no measurement for that phase.
+
+When the OS signals sleep, Session Tape freezes the clocks. On wake, or on the first launch after that sleep if the app exited, the session returns **paused**. Select **Resume** to start counting focus again. **Unverified** shows the gap between the two UTC observations. Total elapsed includes known gaps. If the clock went backwards, the gap is shown as **Unknown** and its duration is left out of the total. A forward clock adjustment during sleep can affect the displayed estimate. If a break deadline fell within the gap, the event log records its scheduled time and the later time it was processed.
+
+If the app is running and goes 30 seconds (two heartbeat periods) without a clock observation, it pauses at the next check. The archive records the entire gap as unverified. A delayed timer, note save, or break deadline can trigger this check. For these live gaps, the app estimates duration from UTC when the system and monotonic clocks agree within one heartbeat. Clock disagreement or rollback leaves the duration unknown. Resume focus when you return.
 
 ### Save a screenshot with a note
 
@@ -76,7 +82,7 @@ For a `break.ended` event, `elapsedMs` locates the effective boundary on the ses
 
 ### Recover an archive after an upgrade failure
 
-Before changing an existing archive, Session Tape saves a verified copy beside the live database. The filename includes the source schema version, from `session-tape.sqlite.before-v1-upgrade.sqlite` through `session-tape.sqlite.before-v6-upgrade.sqlite`. The copy includes committed changes in SQLite’s write-ahead log. The app holds the SQLite write lock during copying, verification, and migration so another writer cannot change the archive between those steps. Large archives can take longer to open.
+Before changing an existing archive, Session Tape saves a verified copy beside the live database. The filename includes the source schema version, from `session-tape.sqlite.before-v1-upgrade.sqlite` through `session-tape.sqlite.before-v8-upgrade.sqlite`. The copy includes committed changes in SQLite’s write-ahead log. The app holds the SQLite write lock during copying, verification, and migration so another writer cannot change the archive between those steps. Large archives can take longer to open.
 
 After a successful upgrade the app shows the recovery file’s path. The file contains your unencrypted notes and edit history. Keep it until you have checked the upgraded archive, then delete it if you no longer need it. Each upgrade retry replaces the copy for that source version only after verifying the new copy.
 

@@ -32,6 +32,9 @@ const focusTime = element("focus-time");
 const breakTime = element("break-time");
 const pausedTime = element("paused-time");
 const totalTime = element("total-time");
+const unverifiedClock = element("unverified-clock");
+const unverifiedTime = element("unverified-time");
+const unknownGaps = element("unknown-gaps");
 const clockNote = element("clock-note");
 const finishButton = element<HTMLButtonElement>("finish");
 const clearDraft = element<HTMLButtonElement>("clear-draft");
@@ -153,10 +156,21 @@ function showClocks({ active: session, clock, breakRemainingMs: remaining }: imp
   window.clearInterval(clockInterval);
   countdown.hidden = remaining === null;
   clockNote.hidden = !clock?.partial;
+  const gaps = clock?.unverified;
+  clockNote.textContent = gaps
+    ? "Total elapsed includes the known unverified intervals estimated from the system clock."
+    : "Times are measured minimums. Earlier intervals may be missing.";
+  unverifiedClock.hidden = !gaps;
+  if (gaps) {
+    const hasKnownTime = gaps.knownMs > 0 || gaps.unknownIntervals === 0;
+    if (hasKnownTime) setDuration(unverifiedTime, gaps.knownMs);
+    else unverifiedTime.textContent = "";
+    unknownGaps.textContent = gaps.unknownIntervals ? (hasKnownTime ? " + unknown" : "Unknown") : "";
+  }
   if (!session) return;
   const sampledAt = performance.now();
   const tick = () => {
-    const delta = performance.now() - sampledAt;
+    const delta = clock?.frozen ? 0 : performance.now() - sampledAt;
     const phase = session.phase;
     setDuration(focusTime, clock && phase ? clock.focusMs + (phase === "focus" ? delta : 0) : null);
     setDuration(pausedTime, clock && phase ? clock.pausedMs + (phase === "paused" ? delta : 0) : null);

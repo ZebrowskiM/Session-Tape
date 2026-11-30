@@ -363,7 +363,7 @@ test("a failed upgrade reports a standalone snapshot including edits committed o
 
     const exec = DatabaseSync.prototype.exec;
     const fault = t.mock.method(DatabaseSync.prototype, "exec", function (sql) {
-      if (sql === "PRAGMA user_version = 7") throw new Error("injected migration failure");
+      if (sql === "PRAGMA user_version = 9") throw new Error("injected migration failure");
       return exec.call(this, sql);
     });
     assert.throws(() => new Store(path), error =>
@@ -444,7 +444,7 @@ test("fresh, current and unsupported newer profiles do not produce upgrade copie
   new Store(path).close();
   new Store(path).close();
   const newer = new DatabaseSync(path);
-  try { newer.exec("PRAGMA user_version = 8"); } finally { newer.close(); }
+  try { newer.exec("PRAGMA user_version = 10"); } finally { newer.close(); }
   assert.throws(() => new Store(path), /different version/);
   assert.deepEqual(readdirSync(dirname(path)), ["session-tape.sqlite"]);
 });
@@ -686,7 +686,7 @@ test("v3 repair changes only reconstructed order and enforces the event vocabula
       assert.deepEqual(fixed.at(-1), original.at(-1));
       assert.throws(() => raw.exec("UPDATE session_events SET phase='unexpected'"), /CHECK constraint failed/);
       assert.throws(() => raw.exec("UPDATE session_events SET kind='unexpected'"), /CHECK constraint failed/);
-      assert.equal(raw.prepare("PRAGMA user_version").get().user_version, 7);
+      assert.equal(raw.prepare("PRAGMA user_version").get().user_version, 9);
     } finally { raw.close(); }
   } finally { db.close(); }
   const reopened = new Store(path);
@@ -816,7 +816,7 @@ test("upgrading a v5 phase index preserves old checkpoints and accepts timed bre
   const read = "SELECT * FROM session_events ORDER BY sequence";
   let before;
   try {
-    old.exec(`DROP TABLE note_images; DROP TABLE session_events;
+    old.exec(`DROP TABLE session_checkpoints; DROP TABLE note_images; DROP TABLE session_events;
       CREATE TABLE session_events (
         id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
         sequence INTEGER NOT NULL CHECK(sequence >= 1),

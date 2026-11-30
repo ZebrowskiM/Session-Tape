@@ -1,8 +1,8 @@
-import { app, BrowserWindow, dialog, ipcMain, protocol, session } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, powerMonitor, protocol, session } from "electron";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Reply, View } from "./contracts";
-import { InputError, Store } from "./store";
+import { HEARTBEAT_MS, InputError, Store } from "./store";
 import { prepareImage, type PreparedImage } from "./note-image";
 
 const windows = new Map<View, BrowserWindow>();
@@ -10,6 +10,8 @@ const draftImages = new WeakMap<BrowserWindow, { sessionId: string; image: Prepa
 protocol.registerSchemesAsPrivileged([{ scheme: "note-image", privileges: { standard: true, secure: true } }]);
 let store: Store | undefined;
 let breakTimeout: NodeJS.Timeout | undefined;
+let checkpointTimer: NodeJS.Timeout | undefined;
+let wakeRetry: NodeJS.Timeout | undefined;
 const page = join(__dirname, "../ui/index.html");
 let miniPanel = false;
 let panelSize = { width: 390, height: 540 };
@@ -64,6 +66,14 @@ function notifyWindows(phaseOnly: boolean): void {
   for (const win of windows.values()) win.webContents.send("archive:changed", phaseOnly);
 }
 
+function checkpoint(source: "heartbeat" | "quit"): void {
+  try {
+    store?.checkpoint(source);
+  } catch (error) {
+    console.error("Could not save the session checkpoint.", error);
+  }
+}
+
 function scheduleBreak(db: Store): void {
   clearTimeout(breakTimeout);
   const remaining = db.breakRemainingMs();
@@ -78,6 +88,17 @@ function scheduleBreak(db: Store): void {
     }
   };
   breakTimeout = setTimeout(expire, Math.min(remaining, 2_147_483_647));
+}
+
+function handleWake(db: Store): void {
+  clearTimeout(wakeRetry);
+  try {
+    if (db.wake()) notifyWindows(true);
+    scheduleBreak(db);
+  } catch (error) {
+    console.error("Could not save the wake observation. Retrying.", error);
+    wakeRetry = setTimeout(() => handleWake(db), 1000);
+  }
 }
 
 function register<T>(channel: string, run: (payload: unknown, win: BrowserWindow) => T | Promise<T>, changes?: "archive" | "phase"): void {
@@ -106,8 +127,25 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   app.on("second-instance", () => { if (app.isReady() && store) showWindow("archive"); });
   app.whenReady().then(() => {
-    const db = new Store(join(app.getPath("userData"), "session-tape.sqlite"));
+    const db = new Store(join(app.getPath("userData"), "session-tape.sqlite"), undefined, {
+      onPhaseChange() {
+        clearTimeout(breakTimeout);
+        notifyWindows(true);
+      },
+    });
     store = db;
+    powerMonitor.on("suspend", () => {
+      clearTimeout(breakTimeout);
+      clearTimeout(wakeRetry);
+      try {
+        db.suspend();
+      } catch (error) {
+        console.error("Could not save the suspend checkpoint. It will be retried on wake.", error);
+      }
+      notifyWindows(true);
+    });
+    powerMonitor.on("resume", () => handleWake(db));
+    checkpointTimer = setInterval(() => checkpoint("heartbeat"), HEARTBEAT_MS);
     protocol.handle("note-image", request => {
       const match = /^note-image:\/\/saved\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/(thumb|full)$/.exec(request.url);
       const image = match && db.noteImage(match[1], match[2] === "thumb");
@@ -168,6 +206,9 @@ if (!app.requestSingleInstanceLock()) {
   app.on("window-all-closed", () => app.quit());
   app.on("will-quit", () => {
     clearTimeout(breakTimeout);
+    clearTimeout(wakeRetry);
+    clearInterval(checkpointTimer);
+    checkpoint("quit");
     store?.close();
   });
 }
