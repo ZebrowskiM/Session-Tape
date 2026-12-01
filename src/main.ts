@@ -5,6 +5,7 @@ import type { Reply, View } from "./contracts";
 import { HEARTBEAT_MS, InputError, Store } from "./store";
 import { prepareImage, type PreparedImage } from "./note-image";
 import { fitPanelToDisplay, watchPanelDisplay } from "./panel-bounds";
+import { withPreparedEditors } from "./prepare-editors";
 import { PanelPlacement } from "./panel-placement";
 
 const windows = new Map<View, BrowserWindow>();
@@ -18,6 +19,8 @@ const page = join(__dirname, "../ui/index.html");
 let miniPanel = false;
 let placement: PanelPlacement;
 let tray: Tray | undefined;
+let preparingQuit = false;
+let quitApproved = false;
 const canPositionPanel = process.platform !== "linux" || process.env.XDG_SESSION_TYPE === "x11";
 
 function showWindow(view: View, mini = false): BrowserWindow {
@@ -52,6 +55,19 @@ function showWindow(view: View, mini = false): BrowserWindow {
     },
   });
   windows.set(view, win);
+  let preparingClose = false;
+  let closeApproved = false;
+  win.on("close", event => {
+    if (closeApproved || quitApproved || win.webContents.isCrashed()) return;
+    event.preventDefault();
+    if (preparingClose || preparingQuit) return;
+    preparingClose = true;
+    void withPreparedEditors([win], () => {
+      closeApproved = true;
+      win.close();
+    }).catch(error => console.warn("Window stayed open.", error.message))
+      .finally(() => { preparingClose = false; });
+  });
   if (compact) {
     if (canPositionPanel) watchPanelDisplay(win, screen);
     let saveTimer: NodeJS.Timeout | undefined;
@@ -254,6 +270,19 @@ if (!app.requestSingleInstanceLock()) {
       `Check free disk space and write access to the data folder, then retry.\n${app.getPath("userData")}\n\n` +
       "To access an existing archive after a failed upgrade, use the app version that last opened it successfully.");
     app.quit();
+  });
+  app.on("before-quit", event => {
+    if (quitApproved || !windows.size) return;
+    event.preventDefault();
+    if (preparingQuit) return;
+    preparingQuit = true;
+    const open = [...windows.values()];
+    void withPreparedEditors(open, () => {
+      if ([...windows.values()].some(win => !open.includes(win))) throw new InputError("A window opened. Try quitting again.");
+      quitApproved = true;
+      app.quit();
+    }).catch(error => console.warn("Quit cancelled.", error.message))
+      .finally(() => { preparingQuit = false; });
   });
   app.on("window-all-closed", () => app.quit());
   app.on("will-quit", () => {

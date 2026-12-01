@@ -22,6 +22,15 @@ const bridge: SessionTape = {
     ipcRenderer.on("window:mini-changed", notify);
     return () => ipcRenderer.removeListener("window:mini-changed", notify);
   },
+  onPrepareDraft: (prepare, release) => {
+    ipcRenderer.on("draft:prepare", async event => {
+      const port = event.ports[0];
+      port.addEventListener("close", () => release(), { once: true });
+      port.start();
+      try { port.postMessage(await prepare()); }
+      catch { port.postMessage(false); }
+    });
+  },
   onDraftChange: listener => {
     const notify = (_event: Electron.IpcRendererEvent, draft: NoteDraft) => listener(draft);
     ipcRenderer.on("draft:changed", notify);

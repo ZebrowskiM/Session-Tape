@@ -163,3 +163,35 @@ test("a failed shortcut submission keeps a recoverable draft and retry saves exa
   assert.deepEqual(await archive.locator("#notes .note-text").allTextContents(), ["Keep the original note."]);
   assert.equal((await stored(archive)).body, "");
 });
+
+test("native panel close saves the final keystrokes before the debounce fires", async t => {
+  const instance = await session(t);
+  const panel = await openPanel(instance);
+  await pauseTimers(panel);
+  await typeInPlace(panel, "Before closing the panel");
+  const win = await instance.app.browserWindow(panel);
+  await Promise.all([panel.waitForEvent("close"), win.evaluate(window => window.close())]);
+  assert.equal((await stored(instance.archive)).body, "Before closing the panel");
+});
+
+test("orderly quit keeps both windows on write failure and saves the pending draft on retry", async t => {
+  const instance = await session(t);
+  const panel = await openPanel(instance);
+  await pauseTimers(panel);
+  await typeInPlace(panel, "Last edit before quitting");
+  execute(instance.profile, `CREATE TRIGGER reject_quit BEFORE INSERT ON note_drafts
+    BEGIN SELECT RAISE(ABORT, 'write failed'); END;`);
+  await instance.app.evaluate(({ app }) => app.quit());
+  await panel.getByRole("button", { name: "Retry save" }).waitFor();
+  await t.waitFor(async () => assert.equal(await panel.evaluate(() => document.body.inert), false));
+  assert.equal(instance.app.windows().length, 2);
+  assert.equal(await panel.locator("#note").inputValue(), "Last edit before quitting");
+  execute(instance.profile, "DROP TRIGGER reject_quit");
+  await Promise.all([
+    instance.app.waitForEvent("close", { timeout: 10000 }),
+    instance.app.evaluate(({ app }) => app.quit()),
+  ]);
+  Object.assign(instance, await launch(instance.profile));
+  await instance.archive.getByText("Draft text saved.", { exact: true }).waitFor();
+  assert.equal(await instance.archive.locator("#note").inputValue(), "Last edit before quitting");
+});

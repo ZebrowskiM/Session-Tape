@@ -57,6 +57,7 @@ let editDraft = "";
 let editSaving = false;
 let reading = 0;
 let saving = false;
+let submission: Promise<void> | undefined;
 let notesPending = true;
 let clockInterval: number | undefined;
 let mini = false;
@@ -505,8 +506,12 @@ clearDraft.addEventListener("click", () => {
   showStatus("");
   controls();
 });
-noteForm.addEventListener("submit", async event => {
+noteForm.addEventListener("submit", event => {
   event.preventDefault();
+  if (!saving) submission = submitNote();
+});
+
+async function submitNote(): Promise<void> {
   if (saveButton.disabled || !active || !baseDraft) return;
   if (!bodyField.value.trim() && !imageId) { showStatus("Enter a note or attach an image first.", true); return; }
   saving = true;
@@ -536,6 +541,20 @@ noteForm.addEventListener("submit", async event => {
   }
   // A failed note insertion may still leave local text we can persist as a draft.
   if (pendingNoteId) await flushDraft();
+}
+
+// A quit can overlap a window close. Release input only after both requests end.
+let editorHolds = 0;
+api.onPrepareDraft(async () => {
+  editorHolds++;
+  document.body.inert = true;
+  await submission;
+  const ready = await flushDraft();
+  if (!ready) showStatus("Your draft is still open. Resolve the draft or retry the save.", true);
+  return ready;
+}, () => {
+  editorHolds--;
+  document.body.inert = editorHolds > 0;
 });
 
 bodyField.addEventListener("keydown", event => {
