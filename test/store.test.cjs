@@ -94,6 +94,60 @@ test("editing a saved note preserves timestamped versions and rejects stale edit
   } finally { db.close(); }
 });
 
+test("historical search matches one card and restores the original wording", t => {
+  const path = temporaryProfile(t);
+  let db = new Store(path);
+  db.start("CSV review");
+  const sessionId = db.snapshot("").active.id;
+  const note = { id: randomUUID(), sessionId, body: "amber source" };
+  db.addNote(note);
+  db.editNote({
+    id: note.id,
+    body: "amber verified",
+    expectedUpdatedAt: db.snapshot("").notes[0].updatedAt,
+  });
+  db.editNote({
+    id: note.id,
+    body: "green final",
+    expectedUpdatedAt: db.snapshot("").notes[0].updatedAt,
+  });
+  db.finish(sessionId);
+
+  db.start("CSV review");
+  const outside = { id: randomUUID(), sessionId: db.snapshot("").active.id, body: "amber outside" };
+  db.addNote(outside);
+  db.finish(outside.sessionId);
+  db.close();
+
+  db = new Store(path);
+  try {
+    const hits = db.snapshot("amber").notes;
+    assert.equal(hits.filter(hit => hit.id === note.id).length, 1);
+    assert.equal(hits.filter(hit => hit.id === outside.id).length, 1);
+    assert.equal(hits.find(hit => hit.id === note.id).body, "green final");
+    assert.deepEqual(
+      hits.find(hit => hit.id === note.id).versions.filter(version => version.matchesSearch).map(version => version.body),
+      ["amber verified", "amber source"],
+    );
+
+    db.editNote({
+      id: note.id,
+      body: "amber source",
+      expectedUpdatedAt: db.snapshot("").notes.find(candidate => candidate.id === note.id).updatedAt,
+    });
+    const restored = db.snapshot("").notes.find(candidate => candidate.id === note.id);
+    assert.equal(restored.id, note.id);
+    assert.deepEqual(restored.versions.map(version => version.body),
+      ["amber source", "green final", "amber verified", "amber source"]);
+    db.close();
+
+    db = new Store(path);
+    assert.equal(db.snapshot("").notes.find(candidate => candidate.id === note.id).body, "amber source");
+    db.addNote(note);
+    assert.equal(db.snapshot("").notes.filter(candidate => candidate.id === note.id).length, 1);
+  } finally { db.close(); }
+});
+
 test("a failed second migration rolls back the entire upgrade and can be retried", t => {
   const path = temporaryProfile(t);
   const seed = new DatabaseSync(path);
