@@ -53,12 +53,17 @@ button:disabled { opacity: .55; cursor: wait; }
 #notes li { border-top: 1px solid #c9cabe; padding: 13px 0; }
 .note-meta { font-size: 13px; color: #4e615c; overflow-wrap: anywhere; }
 .note-text { margin: 6px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-.note-edit { width: 100%; margin-top: 8px; resize: vertical; }
-.edit-actions { display: flex; gap: 8px; margin-top: 8px; }
+.edit-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
 .version-history { color: #465e58; font-size: 13px; }
 .version-history summary { cursor: pointer; }
 .version-history ol { padding-left: 20px; }
 .version-history li { border-top: 1px solid #e0dfd5; padding: 8px 0; }
+#edit-dialog { width: min(480px, 90vw); border: 1px solid #a8b2a6; border-radius: 12px; padding: 22px; color: #153b3b; background: #fffcf6; }
+#edit-dialog::backdrop { background: rgb(21 59 59 / 35%); }
+#edit-conflict { border-left: 3px solid #976122; margin: 12px 0; padding-left: 12px; }
+#latest-text { margin: 0 0 8px; max-height: 9rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+#edit-error { color: #922d1c; }
+#edit-error:empty { display: none; }
 .version-history p { color: #153b3b; font-size: 14px; margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); }
 .panel header, .panel main { padding: 12px 16px; }

@@ -42,6 +42,10 @@ function textField(raw: unknown, name: string, maxLength: number, allowEmpty = f
   return raw.trim();
 }
 
+function caseFold(value: string): string {
+  return Array.from(value, character => character.toLowerCase()).join("").replace(/\u03c2/g, "\u03c3");
+}
+
 function uuid(raw: unknown): string {
   if (typeof raw !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(raw)) {
     throw new InputError("This entry has an invalid ID. Reopen the window and try again.");
@@ -81,6 +85,8 @@ export class Store {
               private readonly clockOwner?: { onPhaseChange(): void }) {
     this.db = new DatabaseSync(path);
     try {
+      this.db.function("unicode_lower", { deterministic: true }, value =>
+        typeof value === "string" ? caseFold(value) : value);
       this.db.exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;");
       this.upgradeCopyPath = this.upgrade();
       this.transaction(this.clockOwner ? "write" : "read", () => this.restoreClock());
@@ -557,15 +563,41 @@ export class Store {
     return this.transaction("read", () => this.readSnapshot(query, { page, pageSize, sessionId }));
   }
 
+  note(rawId: unknown): Note {
+    const id = uuid(rawId);
+    return this.transaction("read", () => {
+      const row = this.db.prepare(`
+        SELECT n.id, i.id AS imageId, n.session_id AS sessionId, s.title AS sessionTitle, n.body,
+          n.created_at AS createdAt, COALESCE(n.updated_at, n.created_at) AS updatedAt
+        FROM notes n JOIN sessions s ON s.id = n.session_id
+        LEFT JOIN note_images i ON i.note_id = n.id WHERE n.id = ?
+      `).get(id) as unknown as Omit<Note, "versions"> | undefined;
+      if (!row) throw new InputError("This note is unavailable.");
+      const history = this.db.prepare(`
+        SELECT body, saved_at AS savedAt FROM note_versions
+        WHERE note_id = ? ORDER BY id DESC
+      `).all(id) as unknown as NoteVersion[];
+      return {
+        ...row,
+        versions: [{ body: row.body, savedAt: row.updatedAt }, ...history],
+      };
+    });
+  }
+
   private readSnapshot(query: string, options?: Omit<ArchiveQuery, "search">): Snapshot {
-    const conditions = `WHERE (instr(lower(n.body), lower(?)) > 0 OR instr(lower(s.title), lower(?)) > 0)` +
-      (options?.sessionId ? " AND n.session_id = ?" : "");
-    const params = options?.sessionId ? [query, query, options.sessionId] : [query, query];
+    const term = caseFold(query);
+    const conditions = `WHERE ($term = '' OR instr(unicode_lower(n.body), $term) > 0
+      OR instr(unicode_lower(s.title), $term) > 0
+      OR EXISTS (SELECT 1 FROM note_versions v
+        WHERE v.note_id = n.id AND instr(unicode_lower(v.body), $term) > 0))` +
+      (options?.sessionId ? " AND n.session_id = $sessionId" : "");
+    const params: Record<string, string> = { term };
+    if (options?.sessionId) params.sessionId = options.sessionId;
     let archivePage: Snapshot["archivePage"];
     let offset = 0;
     if (options) {
       const total = Number(this.db.prepare(`SELECT count(*) AS n FROM notes n JOIN sessions s ON s.id = n.session_id
-        ${conditions}`).get(...params)!.n);
+        ${conditions}`).get(params)!.n);
       const pages = Math.max(1, Math.ceil(total / options.pageSize));
       const page = Math.min(options.page, pages);
       offset = (page - 1) * options.pageSize;
@@ -575,31 +607,36 @@ export class Store {
     }
     const rows = this.db.prepare(`
       SELECT n.id, i.id AS imageId, n.session_id AS sessionId, s.title AS sessionTitle, n.body,
-        n.created_at AS createdAt, COALESCE(n.updated_at, n.created_at) AS updatedAt
+        n.created_at AS createdAt, COALESCE(n.updated_at, n.created_at) AS updatedAt,
+        ($term <> '' AND instr(unicode_lower(n.body), $term) > 0) AS currentMatchesSearch
       FROM notes n JOIN sessions s ON s.id = n.session_id
       LEFT JOIN note_images i ON i.note_id = n.id
       ${conditions} ORDER BY n.rowid DESC LIMIT ? OFFSET ?
-    `).all(...params, options?.pageSize ?? 100, offset);
-    const notes = rows as unknown as Note[];
-    if (notes.length) {
-      const placeholders = notes.map(() => "?").join(", ");
+    `).all(params, options?.pageSize ?? 100, offset);
+    const noteRows = rows as unknown as (Omit<Note, "versions"> & { currentMatchesSearch: number })[];
+    const notes: Note[] = [];
+    if (noteRows.length) {
+      const placeholders = noteRows.map(() => "?").join(", ");
       const history = this.db.prepare(`
-        SELECT note_id AS noteId, body, saved_at AS savedAt
+        SELECT note_id AS noteId, body, saved_at AS savedAt,
+          ($term <> '' AND instr(unicode_lower(body), $term) > 0) AS matched
         FROM note_versions
         WHERE note_id IN (${placeholders})
         ORDER BY id DESC
-      `).all(...notes.map(note => note.id)) as unknown as (NoteVersion & { noteId: string })[];
+      `).all({ term }, ...noteRows.map(note => note.id)) as unknown as
+        (NoteVersion & { noteId: string; matched: number })[];
       const byNote = new Map<string, NoteVersion[]>();
       for (const version of history) {
         const versions = byNote.get(version.noteId) ?? [];
-        versions.push({ body: version.body, savedAt: version.savedAt });
+        const entry: NoteVersion = { body: version.body, savedAt: version.savedAt };
+        if (version.matched) entry.matchesSearch = true;
+        versions.push(entry);
         byNote.set(version.noteId, versions);
       }
-      for (const note of notes) {
-        note.versions = [
-          { body: note.body, savedAt: note.updatedAt },
-          ...(byNote.get(note.id) ?? []),
-        ];
+      for (const { currentMatchesSearch, ...note } of noteRows) {
+        const current: NoteVersion = { body: note.body, savedAt: note.updatedAt };
+        if (currentMatchesSearch) current.matchesSearch = true;
+        notes.push({ ...note, versions: [current, ...(byNote.get(note.id) ?? [])] });
       }
     }
     const active = this.active();
@@ -707,11 +744,15 @@ export class Store {
     const body = textField(fields.body, "note", 16000, imageId !== undefined);
     this.writeTimed((active, now, at) => {
       const original = this.db.prepare(`
-        SELECT kind, session_id, json_extract(payload, '$.body') AS body, json_extract(payload, '$.imageId') AS imageId
-        FROM session_events WHERE id = ?
+        SELECT n.session_id, i.id AS imageId,
+          COALESCE(
+            (SELECT v.body FROM note_versions v WHERE v.note_id = n.id ORDER BY v.id LIMIT 1),
+            n.body
+          ) AS body
+        FROM notes n LEFT JOIN note_images i ON i.note_id = n.id WHERE n.id = ?
       `).get(id);
       if (original) {
-        if (original.kind === "note.added" && original.session_id === sessionId &&
+        if (original.session_id === sessionId &&
             original.body === body && original.imageId === (imageId ?? null)) return;
         throw new InputError("This note ID already belongs to a different entry.");
       }

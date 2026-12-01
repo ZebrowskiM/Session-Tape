@@ -69,6 +69,7 @@ export interface Note {
 export interface NoteVersion {
   body: string;
   savedAt: string;
+  matchesSearch?: boolean;
 }
 
 export interface Snapshot {
@@ -148,6 +149,7 @@ export interface SessionTape {
   prepareImage(sessionId: string, bytes: Uint8Array): Promise<Reply<{ id: string; preview: string }>>;
   discardImage(id: string): Promise<Reply<void>>;
   snapshot(query: string | ArchiveQuery): Promise<Reply<Snapshot>>;
+  note(id: string): Promise<Reply<Note>>;
   sessionEvents(query: SessionEventQuery): Promise<Reply<SessionEventPage>>;
   start(title: string): Promise<Reply<void>>;
   changePhase(input: PhaseChange): Promise<Reply<void>>;

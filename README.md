@@ -44,7 +44,7 @@ Each note can hold one image up to 20 MiB and 32 megapixels. Check the preview, 
 
 ### Find notes and pop out the session
 
-The archive starts at **10 notes per page**, newest first. **Session** restricts results to one recording and works together with the search box. Set **Notes per page** to 10, 20, 50, or 100. Previous and Next appear when the matching notes fill more than one page. Search matches text in notes, captions, and session titles.
+The archive starts at **10 notes per page**, newest first. **Session** restricts results to one recording and works together with the search box. Set **Notes per page** to 10, 20, 50, or 100. Previous and Next appear when the matching notes fill more than one page. Search includes session titles, current note text and captions, and their earlier versions. Expand **Version history** to see which wording matched. **Restore this version** opens that text for review. Saving adds a new edit and keeps the intervening versions and any attached image.
 
 Choose **Mini player** to keep the session clocks and pause/resume control in a separate window while the archive is minimized. **Expand panel** brings back the note editor and its draft. The panel requests always-on-top on Windows, macOS, and Linux X11. On Wayland it remains a separate movable window.
 

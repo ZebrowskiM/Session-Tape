@@ -161,3 +161,43 @@ test("the session filter scopes both text search and page counts to a recording 
     assert.equal(db.snapshot({ ...query, search: "line 12", sessionId: null }).archivePage.total, 1);
   } finally { db.close(); }
 });
+
+test("a historical caption on a filtered second page restores with its image after restart", async t => {
+  const path = profile(t);
+  const image = await prepareImage(await sampleImage().png().toBuffer());
+  let db = new Store(path);
+  try {
+    db.start("Review");
+    const sessionId = db.snapshot("").active.id;
+    const note = { id: randomUUID(), sessionId, body: "ΟΣΛΟ original", imageId: image.id };
+    db.addNote(note, image);
+    db.editNote({ id: note.id, expectedUpdatedAt: db.note(note.id).updatedAt, body: "ΟΣΛΟ revised" });
+    db.editNote({ id: note.id, expectedUpdatedAt: db.note(note.id).updatedAt, body: "" });
+    for (let i = 0; i < 10; i++) db.addNote({ id: randomUUID(), sessionId, body: "ΟΣΛΟ " + i });
+    db.finish(sessionId);
+    db.start("Review");
+    db.addNote({ id: randomUUID(), sessionId: db.snapshot("").active.id, body: "ΟΣΛΟ outside" });
+
+    const query = { search: "ος", sessionId, pageSize: 10, page: 2 };
+    const page = db.snapshot(query);
+    assert.equal(page.archivePage.total, 11);
+    assert.equal(page.archivePage.pages, 2);
+    assert.deepEqual(page.notes.map(n => n.id), [note.id]);
+    const hit = page.notes[0];
+    assert.equal(hit.body, "");
+    assert.equal(hit.imageId, image.id);
+    assert.deepEqual(hit.versions.filter(v => v.matchesSearch).map(v => v.body),
+      ["ΟΣΛΟ revised", "ΟΣΛΟ original"]);
+    assert.equal(db.snapshot({ ...query, sessionId: null }).archivePage.total, 12);
+    db.editNote({ id: hit.id, expectedUpdatedAt: hit.updatedAt, body: hit.versions[2].body });
+
+    db.close();
+    db = new Store(path);
+    const restored = db.note(note.id);
+    assert.deepEqual(restored.versions.map(v => v.body), ["ΟΣΛΟ original", "", "ΟΣΛΟ revised", "ΟΣΛΟ original"]);
+    assert.equal(restored.imageId, image.id);
+    assert.deepEqual(Buffer.from(db.noteImage(restored.imageId, false).bytes), image.bytes);
+    db.addNote(note);
+    assert.equal(db.snapshot(query).archivePage.total, 11);
+  } finally { db.close(); }
+});

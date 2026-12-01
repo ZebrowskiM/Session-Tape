@@ -5,6 +5,7 @@ const bridge: SessionTape = {
   prepareImage: (sessionId, bytes) => ipcRenderer.invoke("image:prepare", { sessionId, bytes }),
   discardImage: id => ipcRenderer.invoke("image:discard", id),
   snapshot: query => ipcRenderer.invoke("archive:snapshot", query),
+  note: id => ipcRenderer.invoke("note:read", id),
   sessionEvents: query => ipcRenderer.invoke("session:events", query),
   start: title => ipcRenderer.invoke("session:start", title),
   changePhase: input => ipcRenderer.invoke("session:phase", input),

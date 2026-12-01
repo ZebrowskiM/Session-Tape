@@ -156,6 +156,7 @@ if (!app.requestSingleInstanceLock()) {
     session.defaultSession.setPermissionRequestHandler((_contents, _permission, respond) => respond(false));
     session.defaultSession.setPermissionCheckHandler(() => false);
     register("archive:snapshot", query => db.snapshot(query));
+    register("note:read", id => db.note(id));
     register("session:events", query => db.sessionEvents(query));
     register("session:start", title => db.start(title), "archive");
     register("session:phase", input => db.changePhase(input), "phase");
