@@ -36,6 +36,7 @@ const unverifiedClock = element("unverified-clock");
 const unverifiedTime = element("unverified-time");
 const unknownGaps = element("unknown-gaps");
 const clockNote = element("clock-note");
+const finishDialog = element<HTMLDialogElement>("finish-dialog");
 const finishButton = element<HTMLButtonElement>("finish");
 const clearDraft = element<HTMLButtonElement>("clear-draft");
 const notice = element("status");
@@ -57,6 +58,7 @@ let editDraft = "";
 let editSaving = false;
 let reading = 0;
 let saving = false;
+let finishing = false;
 let submission: Promise<void> | undefined;
 let notesPending = true;
 let clockInterval: number | undefined;
@@ -79,7 +81,6 @@ hidePanel.addEventListener("click", async () => {
   if (await flushDraft()) await apply(api.hidePanel());
 });
 element("archive").hidden = panel;
-finishButton.hidden = panel;
 element("shortcut").textContent = /mac/i.test(navigator.platform) ? "⌘ + Enter" : "Ctrl + Enter";
 element("snip-hint").textContent = /Win/i.test(navigator.platform) ? "Win + Shift + S to snip. Copy your marked-up image and paste it here."
   : /Mac/i.test(navigator.platform) ? "Control + Shift + Command + 4 to copy a selection. Paste it here."
@@ -91,7 +92,8 @@ function showStatus(message: string, error = false): void {
 }
 
 function orphanedDraft(): boolean {
-  return Boolean(baseDraft && baseDraft.sessionId !== active?.id && (bodyField.value || imageId || importing));
+  return Boolean(baseDraft && baseDraft.sessionId !== active?.id &&
+    ((bodyField.value && bodyField.value !== baseDraft.body) || imageId || importing));
 }
 
 function draftConflict(): boolean {
@@ -102,11 +104,13 @@ function controls(): void {
   const orphan = orphanedDraft();
   const conflict = draftConflict();
   noteForm.hidden = !active && !orphan;
-  const busy = saving || importing || !active || orphan;
+  const busy = saving || finishing || importing || !active || orphan;
+  finishButton.disabled = busy || conflict;
+  bodyField.readOnly = saving || finishing;
   saveButton.disabled = busy || (conflict && !pendingNoteId);
   chooseImage.disabled = busy;
-  removeImage.disabled = saving || importing;
-  clearDraft.disabled = saving || importing || Boolean(draftWrite);
+  removeImage.disabled = saving || finishing || importing;
+  clearDraft.disabled = saving || finishing || importing || Boolean(draftWrite);
   bodyField.required = !imageId;
   clearDraft.hidden = !orphan;
   if (orphan) showStatus("The original session is closed. Copy any text you need, then clear this draft.", true);
@@ -120,7 +124,7 @@ function controls(): void {
   }
   if (draftStatus.textContent !== message) draftStatus.textContent = message;
   draftAction.hidden = orphan || (!conflict && !draftError);
-  draftAction.disabled = saving || Boolean(draftWrite);
+  draftAction.disabled = saving || finishing || Boolean(draftWrite);
   draftAction.textContent = conflict ? "Load saved text" : "Retry save";
 }
 
@@ -282,6 +286,7 @@ async function refresh(phaseOnly = false): Promise<void> {
     if (!result.ok) { showStatus(result.error, true); return; }
     const previous = active;
     active = result.value.active;
+    if (finishDialog.open && previous?.id !== active?.id) finishDialog.close("keep");
     observeDraft(result.value.draft);
     if (previous?.phase === "break" && previous.id === active?.id && active.phase === "focus") {
       showStatus("Focus resumed.");
@@ -483,12 +488,50 @@ breakForm.addEventListener("submit", async event => {
   button.disabled = false;
 });
 
+function chooseFinish(draft: NoteDraft): Promise<"save" | "discard" | "keep"> {
+  element("finish-text").textContent = draft.body;
+  element("finish-image").hidden = !imageId;
+  element<HTMLButtonElement>("finish-save").disabled = !draft.body.trim() && !imageId;
+  finishDialog.returnValue = "keep";
+  const choice = new Promise<"save" | "discard" | "keep">(resolve => {
+    finishDialog.addEventListener("close", () => {
+      const value = finishDialog.returnValue;
+      resolve(value === "save" || value === "discard" ? value : "keep");
+    }, { once: true });
+  });
+  finishDialog.showModal();
+  return choice;
+}
+
 finishButton.addEventListener("click", async () => {
-  if (!active) return;
-  if (bodyField.value.trim() || imageId || importing) { showStatus("Save or clear your draft before finishing this session.", true); return; }
-  finishButton.disabled = true;
-  if (await apply(api.finish(active.id))) { showStatus("Session finished."); await refresh(); }
-  finishButton.disabled = false;
+  if (!active || finishButton.disabled) return;
+  const sessionId = active.id;
+  finishing = true;
+  controls();
+  try {
+    if (!await flushDraft()) return;
+    const result = await api.inspectFinishDraft(sessionId);
+    if (!result.ok) { showStatus(result.error, true); return; }
+    if (active?.id !== sessionId) return;
+    const draft = result.value;
+    observeDraft(draft);
+    if (draftConflict()) return;
+    const action = draft.body || imageId ? await chooseFinish(draft) : "empty";
+    if (action === "keep" || active?.id !== sessionId) return;
+    const input: import("./contracts").FinishDraft = { sessionId, expectedRevision: draft.revision, action, ...(action === "save" && { imageId }) };
+    if (await apply(api.finish(input))) {
+      clearImage();
+      bodyField.value = "";
+      showStatus("Session finished.");
+    }
+    await refresh();
+  } catch {
+    showStatus("Could not confirm the session finish. Check the archive and try again.", true);
+    await refresh();
+  } finally {
+    finishing = false;
+    reconcileDraft();
+  }
 });
 
 bodyField.addEventListener("input", () => {
@@ -515,7 +558,6 @@ async function submitNote(): Promise<void> {
   if (saveButton.disabled || !active || !baseDraft) return;
   if (!bodyField.value.trim() && !imageId) { showStatus("Enter a note or attach an image first.", true); return; }
   saving = true;
-  bodyField.readOnly = true;
   window.clearTimeout(draftTimer);
   controls();
   try {
@@ -534,7 +576,6 @@ async function submitNote(): Promise<void> {
     }
     await refresh();
   } finally {
-    bodyField.readOnly = false;
     saving = false;
     reconcileDraft();
     if (!noteForm.hidden) bodyField.focus();
@@ -545,10 +586,14 @@ async function submitNote(): Promise<void> {
 
 // A quit can overlap a window close. Release input only after both requests end.
 let editorHolds = 0;
-api.onPrepareDraft(async () => {
+api.onPrepareDraft(async reason => {
   editorHolds++;
   document.body.inert = true;
   await submission;
+  if (reason === "finish" && (importing || imageId)) {
+    showStatus("Finish in this window to include the image, or remove it first.", true);
+    return false;
+  }
   const ready = await flushDraft();
   if (!ready) showStatus("Your draft is still open. Resolve the draft or retry the save.", true);
   return ready;

@@ -137,6 +137,11 @@ export interface NoteInput {
   draftRevision?: number;
 }
 
+export type FinishDraft = {
+  sessionId: string;
+  expectedRevision: number;
+} & ({ action: "empty" | "discard" } | { action: "save"; imageId?: string });
+
 export interface NoteDraft {
   sessionId: string;
   revision: number;
@@ -166,7 +171,8 @@ export interface SessionTape {
   start(title: string): Promise<Reply<void>>;
   changePhase(input: PhaseChange): Promise<Reply<void>>;
   startBreak(input: BreakRequest): Promise<Reply<void>>;
-  finish(sessionId: string): Promise<Reply<void>>;
+  inspectFinishDraft(sessionId: string): Promise<Reply<NoteDraft>>;
+  finish(input: string | FinishDraft): Promise<Reply<void>>;
   addNote(note: NoteInput): Promise<Reply<void>>;
   readDraft(sessionId: string): Promise<Reply<NoteDraft>>;
   saveDraft(input: DraftInput): Promise<Reply<NoteDraft>>;
@@ -175,7 +181,7 @@ export interface SessionTape {
   hidePanel(): Promise<Reply<void>>;
   isMini(): Promise<Reply<boolean>>;
   onMiniChange(listener: (mini: boolean) => void): () => void;
-  onPrepareDraft(prepare: () => Promise<boolean>, release: () => void): void;
+  onPrepareDraft(prepare: (reason: "close" | "finish") => Promise<boolean>, release: () => void): void;
   onDraftChange(listener: (draft: NoteDraft) => void): () => void;
   onChange(listener: (phaseOnly: boolean) => void): () => void;
 }

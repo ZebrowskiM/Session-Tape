@@ -50,6 +50,8 @@ Choose **Mini player** to keep the session clocks and pause/resume control in a 
 
 The archive and panel share one text draft per active session. Text saves after you pause typing for half a second, and leaving the editor flushes pending changes. Closing a window or quitting the app also saves pending text. If a draft conflicts or the write fails, the editor stays open so you can recover it. **Draft text saved** means you can reopen the app and continue typing. Images stay in the window where you attached them until you save the note. If both editors change the same draft, copy any local text you want to keep before choosing **Load saved text**.
 
+Choose **Finish session** in either editor. If there is a draft, review the text and choose **Save and finish**, **Discard and finish**, or **Keep working**. Saving records the note and ends the session in one transaction. For a draft with an image, finish in the window where you attached it. If the other window changes the text while you are choosing, reopen Finish to review the updated draft.
+
 Choose **Hide** in the panel or mini player to put it away. The session keeps running and the window retains unsaved text and images. Choose **Show panel** from the Session Tape system tray or macOS menu bar icon to return to the same window and mode. You can also use **Open panel** in the archive to return directly to the editor. On desktops without a visible tray icon, launching Session Tape again brings the archive forward.
 
 The editor and mini player each remember their own size between launches. On Windows, macOS, and X11, both reopen at the last panel position. If you disconnect a monitor or change its scaling, the panel fits the available desktop, including the next time you open it. Expanding the mini player near a screen edge keeps the editor on the same display. On Wayland, the compositor controls window placement.
@@ -66,7 +68,7 @@ A readable sample of the longer handoff story — original snip caption, decisio
 | --- | --- |
 | `npm run build` | Type-check and compile the TypeScript into `dist/`. |
 | `npm test` | Build and run the SQLite persistence, validation and retry tests in temporary profiles. |
-| `npm run test:panel` | Open Electron and check draft autosave, two-window conflicts, restart recovery and shortcut save through a one-minute break. Requires a graphical desktop. |
+| `npm run test:panel` | Open Electron and check autosave, quit and relaunch, Finish choices, two-window conflicts, and shortcut save through a one-minute break. Requires a graphical desktop. |
 | `npm run package` | Produce a runnable application directory for the current platform under `out/`. |
 | `npm run make` | Produce a host-platform application ZIP under `out/make/`. |
 

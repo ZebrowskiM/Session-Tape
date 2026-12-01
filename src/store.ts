@@ -691,11 +691,22 @@ export class Store {
     });
   }
 
-  finish(rawId: unknown): void {
-    const id = uuid(rawId);
+  finish(raw: unknown, prepared?: PreparedImage): void {
+    const choice = typeof raw === "object" && raw !== null ? raw as Record<string, unknown> : null;
+    const id = uuid(choice ? choice.sessionId : raw);
+    const expected = choice ? draftRevision(choice.expectedRevision) : undefined;
+    const action = choice ? choice.action : "empty";
+    if (action !== "empty" && action !== "save" && action !== "discard") throw new InputError("Choose how to finish the session.");
     this.writeTimed((active, now, at) => {
       if (active?.id !== id) throw new InputError("That session is already closed or unavailable.");
-      if (this.readDraft(id).body !== "") throw new InputError("Save or clear the draft before finishing this session.");
+      const draft = this.readDraft(id);
+      if (expected !== undefined && draft.revision !== expected) {
+        throw new InputError("The draft changed. Review it again before finishing.");
+      }
+      if (action === "empty" && draft.body !== "") throw new InputError("Save or clear the draft before finishing this session.");
+      if (action === "save") {
+        this.insertNote({ id: randomUUID(), sessionId: id, body: draft.body, imageId: choice?.imageId }, prepared, active, now, at);
+      }
       const totals = active.phase === "break" ? this.endBreak(active, "finish", now, at) : this.phaseTotals(active, now, true);
       this.db.prepare(
         "UPDATE sessions SET finished_at = ? WHERE id = ? AND finished_at IS NULL"
@@ -751,6 +762,10 @@ export class Store {
   }
 
   addNote(raw: unknown, prepared?: PreparedImage): void {
+    this.writeTimed((active, now, at) => this.insertNote(raw, prepared, active, now, at));
+  }
+
+  private insertNote(raw: unknown, prepared: PreparedImage | undefined, active: Session | null, now: number, at: Date): void {
     if (!raw || typeof raw !== "object") throw new InputError("Enter a note first.");
     const fields = raw as Record<string, unknown>;
     const id = uuid(fields.id);
@@ -758,32 +773,30 @@ export class Store {
     const imageId = fields.imageId === undefined ? undefined : uuid(fields.imageId);
     const expectedDraft = fields.draftRevision === undefined ? undefined : draftRevision(fields.draftRevision);
     const body = textField(fields.body, "note", 16000, imageId !== undefined);
-    this.writeTimed((active, now, at) => {
-      const original = this.db.prepare(`
-        SELECT kind, session_id, json_extract(payload, '$.body') AS body, json_extract(payload, '$.imageId') AS imageId
-        FROM session_events WHERE id = ?
-      `).get(id);
-      if (original) {
-        if (original.kind === "note.added" && original.session_id === sessionId &&
-            original.body === body && original.imageId === (imageId ?? null)) return;
-        throw new InputError("This note ID already belongs to a different entry.");
-      }
-      if (expectedDraft !== undefined) this.replaceDraft(this.readDraft(sessionId), expectedDraft, "");
-      const result = this.db.prepare(`
-        INSERT INTO notes(id, session_id, body, created_at)
-        SELECT ?, id, ?, ? FROM sessions WHERE id = ? AND finished_at IS NULL
-      `).run(id, body, at.toISOString(), sessionId);
-      if (!result.changes) throw new InputError("This session has finished. Your text is still in the editor.");
-      if (imageId) {
-        if (prepared?.id !== imageId) throw new InputError("Attach the image again before saving.");
-        this.db.prepare(`INSERT INTO note_images(id,note_id,mime,width,height,sha256,bytes,thumbnail)
-          VALUES (?,?,?,?,?,?,?,?)`).run(imageId, id, prepared.mime, prepared.width, prepared.height,
-            prepared.sha256, prepared.bytes, prepared.thumbnail);
-      }
-      const elapsedMs = this.elapsed(sessionId, now);
-      this.appendEvent(id, sessionId, at, { kind: "note.added", payload: { noteId: id, body, imageId } },
-        active!.phase, elapsedMs);
-    });
+    const original = this.db.prepare(`
+      SELECT kind, session_id, json_extract(payload, '$.body') AS body, json_extract(payload, '$.imageId') AS imageId
+      FROM session_events WHERE id = ?
+    `).get(id);
+    if (original) {
+      if (original.kind === "note.added" && original.session_id === sessionId &&
+          original.body === body && original.imageId === (imageId ?? null)) return;
+      throw new InputError("This note ID already belongs to a different entry.");
+    }
+    if (expectedDraft !== undefined) this.replaceDraft(this.readDraft(sessionId), expectedDraft, "");
+    const result = this.db.prepare(`
+      INSERT INTO notes(id, session_id, body, created_at)
+      SELECT ?, id, ?, ? FROM sessions WHERE id = ? AND finished_at IS NULL
+    `).run(id, body, at.toISOString(), sessionId);
+    if (!result.changes) throw new InputError("This session has finished. Your text is still in the editor.");
+    if (imageId) {
+      if (prepared?.id !== imageId) throw new InputError("Attach the image again before saving.");
+      this.db.prepare(`INSERT INTO note_images(id,note_id,mime,width,height,sha256,bytes,thumbnail)
+        VALUES (?,?,?,?,?,?,?,?)`).run(imageId, id, prepared.mime, prepared.width, prepared.height,
+          prepared.sha256, prepared.bytes, prepared.thumbnail);
+    }
+    const elapsedMs = this.elapsed(sessionId, now);
+    this.appendEvent(id, sessionId, at, { kind: "note.added", payload: { noteId: id, body, imageId } },
+      active!.phase, elapsedMs);
   }
 
   editNote(raw: unknown): void {

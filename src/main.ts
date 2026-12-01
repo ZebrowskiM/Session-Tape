@@ -62,7 +62,7 @@ function showWindow(view: View, mini = false): BrowserWindow {
     event.preventDefault();
     if (preparingClose || preparingQuit) return;
     preparingClose = true;
-    void withPreparedEditors([win], () => {
+    void withPreparedEditors([win], "close", () => {
       closeApproved = true;
       win.close();
     }).catch(error => console.warn("Window stayed open.", error.message))
@@ -214,7 +214,15 @@ if (!app.requestSingleInstanceLock()) {
     register("session:start", title => db.start(title), "archive");
     register("session:phase", input => db.changePhase(input), "phase");
     register("session:break", input => db.startBreak(input), "phase");
-    register("session:finish", id => db.finish(id), "archive");
+    const peers = (sender: BrowserWindow) => [...windows.values()].filter(win => win !== sender);
+    register("session:finish-draft", (id, win) => withPreparedEditors(peers(win), "finish", () => db.readDraft(id)));
+    register("session:finish", (input, win) => withPreparedEditors(peers(win), "finish", () => {
+      const id = typeof input === "string" ? input : (input as { sessionId?: unknown } | null)?.sessionId;
+      const attachment = draftImages.get(win);
+      const matchingAttachment = attachment && attachment.sessionId === id ? attachment : undefined;
+      db.finish(input, matchingAttachment?.image);
+      if (matchingAttachment) draftImages.delete(win);
+    }), "archive");
     register("draft:read", id => db.readDraft(id));
     register("draft:save", (input, sender) => {
       const draft = db.saveDraft(input);
@@ -277,7 +285,7 @@ if (!app.requestSingleInstanceLock()) {
     if (preparingQuit) return;
     preparingQuit = true;
     const open = [...windows.values()];
-    void withPreparedEditors(open, () => {
+    void withPreparedEditors(open, "close", () => {
       if ([...windows.values()].some(win => !open.includes(win))) throw new InputError("A window opened. Try quitting again.");
       quitApproved = true;
       app.quit();

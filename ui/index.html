@@ -79,6 +79,16 @@
       </nav>
     </section>
   </main>
+  <dialog id="finish-dialog" aria-labelledby="finish-heading">
+    <h2 id="finish-heading">Finish with this draft?</h2>
+    <p id="finish-text"></p>
+    <p id="finish-image" hidden>This draft includes an attached image.</p>
+    <form method="dialog">
+      <button class="quiet" value="keep" autofocus>Keep working</button>
+      <button class="quiet" value="discard">Discard and finish</button>
+      <button id="finish-save" value="save">Save and finish</button>
+    </form>
+  </dialog>
   <dialog id="image-viewer" aria-label="Attached image"><form method="dialog"><button>Close image</button></form><img id="full-image" alt="Full-size note attachment"></dialog>
 </body>
 </html>

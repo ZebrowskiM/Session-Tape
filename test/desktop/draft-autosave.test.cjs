@@ -195,3 +195,77 @@ test("orderly quit keeps both windows on write failure and saves the pending dra
   await instance.archive.getByText("Draft text saved.", { exact: true }).waitFor();
   assert.equal(await instance.archive.locator("#note").inputValue(), "Last edit before quitting");
 });
+
+test("Finish reviews pending panel text, keeps working on Escape, and rejects a stale discard", async t => {
+  const instance = await session(t);
+  const { archive } = instance;
+  const panel = await openPanel(instance);
+  await pauseTimers(panel);
+  await typeInPlace(panel, "Retain both rows");
+  const finish = archive.getByRole("button", { name: "Finish session" });
+  const dialog = archive.getByRole("dialog", { name: "Finish with this draft?" });
+  await finish.click();
+  await dialog.getByText("Retain both rows").waitFor();
+  await archive.keyboard.press("Escape");
+  assert.equal((await stored(archive)).body, "Retain both rows");
+  await finish.click();
+  await dialog.waitFor();
+  await typeInPlace(panel, "Retain both rows after verifying the source");
+  await dialog.getByRole("button", { name: "Discard and finish" }).click();
+  await archive.getByText("The draft changed. Review it again before finishing.").waitFor();
+  assert.equal((await stored(archive)).body, "Retain both rows after verifying the source");
+  await finish.click();
+  await dialog.getByText("Retain both rows after verifying the source").waitFor();
+  await dialog.getByRole("button", { name: "Discard and finish" }).click();
+  await archive.getByText("Session finished.", { exact: true }).waitFor();
+  await panel.locator("#start-form").waitFor();
+  assert.equal(await panel.locator("#note-form").isHidden(), true);
+  assert.equal(await stored(archive), null);
+  assert.equal(await archive.locator("#notes li").count(), 0);
+});
+
+test("an image draft finishes in its own window and survives a failed Finish", async t => {
+  const instance = await session(t);
+  const { archive } = instance;
+  const panel = await openPanel(instance);
+  const png = await require("sharp")({ create: { width: 2, height: 2, channels: 3, background: "red" } }).png().toBuffer();
+  await panel.locator("#image-file").setInputFiles({ name: "marked-line.png", mimeType: "image/png", buffer: png });
+  await panel.locator("#image-preview").waitFor();
+  await archive.locator("#finish").click();
+  await panel.getByText("Finish in this window to include the image, or remove it first.").waitFor();
+  assert.equal((await stored(panel)).revision, 0);
+  execute(instance.profile, `CREATE TRIGGER fail_finish BEFORE UPDATE OF finished_at ON sessions
+    BEGIN SELECT RAISE(ABORT, 'write failed'); END;`);
+  const finish = panel.getByRole("button", { name: "Finish session" });
+  const save = panel.getByRole("button", { name: "Save and finish" });
+  await finish.click();
+  await save.click();
+  await panel.getByText("The operation failed. Check local storage and try again.", { exact: true }).waitFor();
+  assert.equal(await panel.locator("#image-preview").isVisible(), true);
+  assert.equal(await archive.locator("#notes li").count(), 0);
+  execute(instance.profile, "DROP TRIGGER fail_finish");
+  await finish.click();
+  await save.click();
+  await archive.locator("#notes .image-thumb img").waitFor();
+  assert.equal(await archive.locator("#notes li").count(), 1);
+  assert.equal(await stored(archive), null);
+});
+
+test("Save and finish records the reviewed text once, and a later empty session finishes directly", async t => {
+  const { archive } = await session(t);
+  await archive.locator("#note").fill("Only the delivery dates were blank.");
+  const finish = archive.getByRole("button", { name: "Finish session" });
+  await finish.click();
+  await archive.getByRole("button", { name: "Keep working" }).click();
+  assert.equal((await stored(archive)).body, "Only the delivery dates were blank.");
+  await finish.click();
+  await archive.getByRole("button", { name: "Save and finish" }).click();
+  await archive.locator("#start-form").waitFor();
+  assert.deepEqual(await archive.locator("#notes .note-text").allTextContents(), ["Only the delivery dates were blank."]);
+  await archive.locator("#title").fill("Next session");
+  await archive.getByRole("button", { name: "Start", exact: true }).click();
+  await finish.click();
+  await archive.locator("#start-form").waitFor();
+  assert.equal(await archive.locator("#finish-dialog").isVisible(), false);
+  assert.equal(await archive.locator("#notes li").count(), 1);
+});

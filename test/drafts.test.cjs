@@ -120,3 +120,52 @@ test("upgrading a v9 archive preserves the note and makes a readable v9 recovery
     assert.deepEqual(upgraded.readDraft(sessionId), { sessionId, body: "", revision: 0 });
   } finally { upgraded.close(); }
 });
+
+test("save and finish rolls the note, draft, break and session end back together on failure", t => {
+  const path = profile(t);
+  const db = new Store(path);
+  const raw = new DatabaseSync(path);
+  try {
+    db.start("Review");
+    const sessionId = db.snapshot("").active.id;
+    db.startBreak({ sessionId, expectedSequence: 1, minutes: 5 });
+    const draft = db.saveDraft({ sessionId, expectedRevision: 0, body: "Both rows checked" });
+    const choice = { sessionId, expectedRevision: draft.revision, action: "save" };
+    raw.exec(`CREATE TRIGGER fail_finish BEFORE INSERT ON session_events WHEN NEW.kind = 'session.finished'
+      BEGIN SELECT RAISE(ABORT, 'finish failed'); END;`);
+    assert.throws(() => db.finish(choice), /finish failed/);
+    assert.equal(db.snapshot("").active.phase, "break");
+    assert.deepEqual(db.snapshot("").notes, []);
+    assert.deepEqual(db.readDraft(sessionId), draft);
+    assert.deepEqual(db.sessionEvents({ sessionId }).events.map(e => e.kind), ["session.started", "break.started"]);
+    raw.exec("DROP TRIGGER fail_finish");
+    db.finish(choice);
+    assert.equal(db.snapshot("").active, null);
+    assert.deepEqual(db.snapshot("").notes.map(n => n.body), [draft.body]);
+    assert.deepEqual(db.sessionEvents({ sessionId }).events.map(e => e.kind),
+      ["session.started", "break.started", "note.added", "break.ended", "session.finished"]);
+    assert.throws(() => db.finish(choice), /closed/);
+    assert.equal(db.snapshot("").notes.length, 1);
+  } finally { raw.close(); db.close(); }
+});
+
+test("finish only acts on the reviewed revision and discard creates no note or draft history", t => {
+  const db = new Store(profile(t));
+  try {
+    db.start("Review");
+    const sessionId = db.snapshot("").active.id;
+    const draft = db.saveDraft({ sessionId, expectedRevision: 0, body: "Updated elsewhere" });
+    for (const action of ["save", "discard", "empty"]) {
+      assert.throws(() => db.finish({ sessionId, expectedRevision: 0, action }), /draft changed/i);
+    }
+    for (const choice of [{ action: "empty" }, { action: "unexpected" }, { action: "save", imageId: randomUUID() }]) {
+      assert.throws(() => db.finish({ sessionId, expectedRevision: draft.revision, ...choice }));
+      assert.deepEqual(db.readDraft(sessionId), draft);
+    }
+    db.finish({ sessionId, expectedRevision: draft.revision, action: "discard" });
+    assert.equal(db.snapshot("").active, null);
+    assert.deepEqual(db.snapshot("").notes, []);
+    assert.deepEqual(db.sessionEvents({ sessionId }).events.map(e => e.kind), ["session.started", "session.finished"]);
+    assert.throws(() => db.saveDraft({ sessionId, expectedRevision: draft.revision, body: "Late save" }), /closed/);
+  } finally { db.close(); }
+});
