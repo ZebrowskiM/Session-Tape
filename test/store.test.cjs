@@ -169,6 +169,49 @@ test("historical search case-folds accented text consistently with version badge
   } finally { db.close(); }
 });
 
+test("case-insensitive substring search matches Greek sigma in current and historical text", t => {
+  const db = new Store(temporaryProfile(t));
+  try {
+    db.start("Sigma search");
+    const sessionId = db.snapshot("").active.id;
+    const historical = { id: randomUUID(), sessionId, body: "\u039f\u03a3\u039b\u039f historical" };
+    db.addNote(historical);
+    db.editNote({
+      id: historical.id,
+      body: "green final",
+      expectedUpdatedAt: db.snapshot("").notes[0].updatedAt,
+    });
+    const current = { id: randomUUID(), sessionId, body: "\u039f\u03a3\u039b\u039f current" };
+    db.addNote(current);
+
+    for (const query of ["\u039f\u03a3", "\u03bf\u03c2"]) {
+      const hits = new Map(db.snapshot(query).notes.map(note => [note.id, note]));
+      assert.ok(hits.has(historical.id));
+      assert.ok(hits.has(current.id));
+      assert.equal(hits.get(historical.id).versions[1].matchesSearch, true);
+      assert.equal(hits.get(current.id).versions[0].matchesSearch, true);
+    }
+  } finally { db.close(); }
+});
+
+test("session-title matches do not label unrelated note versions", t => {
+  const db = new Store(temporaryProfile(t));
+  try {
+    db.start("Quartz session");
+    const note = { id: randomUUID(), sessionId: db.snapshot("").active.id, body: "blue draft" };
+    db.addNote(note);
+    db.editNote({
+      id: note.id,
+      body: "green final",
+      expectedUpdatedAt: db.snapshot("").notes[0].updatedAt,
+    });
+
+    const hit = db.snapshot("Quartz").notes.find(candidate => candidate.id === note.id);
+    assert.ok(hit);
+    assert.deepEqual(hit.versions.map(version => version.matchesSearch), [undefined, undefined]);
+  } finally { db.close(); }
+});
+
 test("note lookup by ID retrieves the latest version outside the capped search results", t => {
   const db = new Store(temporaryProfile(t));
   try {

@@ -39,6 +39,7 @@ const editField = element<HTMLTextAreaElement>("edit-body");
 const editSubmit = element<HTMLButtonElement>("submit-edit");
 let editBase: ArchiveNote | null = null;
 let competingVersion: ArchiveNote | null = null;
+let editTrigger: HTMLElement | null = null;
 let editSaving = false;
 let lastRenderedQuery = "";
 
@@ -100,10 +101,11 @@ function updateEditControls(): void {
   editSubmit.disabled = editSaving || competingVersion !== null || !editField.value.trim();
 }
 
-function openEditor(note: ArchiveNote, versionIndex = 0): void {
+function openEditor(note: ArchiveNote, trigger: HTMLElement, versionIndex = 0): void {
   const version = note.versions[versionIndex];
   editBase = note;
   competingVersion = null;
+  editTrigger = trigger;
   element("edit-conflict").hidden = true;
   element("edit-error").textContent = "";
   element("edit-heading").textContent = versionIndex ? "Restore an earlier version" : "Edit note";
@@ -144,10 +146,13 @@ async function fetchLatestNote(id: string): Promise<void> {
 
 function closeEditor(): void {
   const id = editBase?.id;
+  const trigger = editTrigger;
   editDialog.close();
   editBase = null;
   competingVersion = null;
-  (document.getElementById("edit-" + id) ?? searchField).focus();
+  editTrigger = null;
+  if (trigger?.isConnected) trigger.focus();
+  if (document.activeElement !== trigger) (document.getElementById("edit-" + id) ?? searchField).focus();
 }
 
 function displayTime(value: string): HTMLTimeElement {
@@ -171,7 +176,7 @@ function noteCard(note: ArchiveNote, historyOpen?: boolean): HTMLLIElement {
   edit.type = "button";
   edit.className = "quiet";
   edit.textContent = "Edit";
-  edit.addEventListener("click", () => openEditor(note));
+  edit.addEventListener("click", () => openEditor(note, edit));
   row.append(meta, body, edit);
   if (note.versions.length > 1) {
     const history = document.createElement("details");
@@ -193,7 +198,7 @@ function noteCard(note: ArchiveNote, historyOpen?: boolean): HTMLLIElement {
         restore.type = "button";
         restore.className = "quiet";
         restore.textContent = "Restore this version";
-        restore.addEventListener("click", () => openEditor(note, index));
+        restore.addEventListener("click", () => openEditor(note, restore, index));
         item.append(restore);
       }
       versions.append(item);
