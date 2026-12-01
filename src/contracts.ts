@@ -5,7 +5,28 @@ export interface PhaseTotals {
   breakMs: number;
 }
 
+export interface UnverifiedTime {
+  knownMs: number;
+  unknownIntervals: number;
+}
+
+export interface UnobservedInterruption {
+  lastObservedAt: string | null;
+  observedAgainAt: string;
+  observation: "unclean-restart" | "heartbeat-gap";
+  unverifiedMs: number | null;
+}
+
+export interface SleepInterruption {
+  suspendedAt: string;
+  observedAgainAt: string;
+  observation: "resume" | "reopen";
+  unverifiedMs: number | null;
+}
+
 export interface SessionClock extends PhaseTotals {
+  unverified?: UnverifiedTime;
+  frozen?: boolean;
   totalMs: number;
   partial: boolean;
 }
@@ -36,6 +57,7 @@ export interface Session extends PhaseTotals {
 
 export interface Note {
   id: string;
+  imageId: string | null;
   sessionId: string;
   sessionTitle: string;
   body: string;
@@ -55,21 +77,33 @@ export interface Snapshot {
   clock: SessionClock | null;
   breakRemainingMs: number | null;
   notes: Note[];
+  archivePage?: {
+    page: number; pages: number; total: number;
+    sessions: { id: string; title: string; startedAt: string }[];
+  };
+}
+
+export interface ArchiveQuery {
+  search: string;
+  sessionId?: string | null;
+  page: number;
+  pageSize: number;
 }
 
 // Events written before timed breaks have no break total.
 type HistoricalTotals = Omit<PhaseTotals, "breakMs"> & { breakMs?: number };
-export type BreakEndReason = "expired" | "early" | "finish" | "overdue-on-reopen";
+export type BreakEndReason = "expired" | "early" | "finish" | "overdue-on-reopen" | "unobserved-interruption" | "interrupted-by-sleep" | "missed-during-interruption";
 
 export type SessionEventData =
   | { kind: "session.started"; payload: { title: string } }
-  | { kind: "session.paused" | "session.resumed"; payload: HistoricalTotals }
+  | { kind: "session.paused"; payload: HistoricalTotals & { interruption?: SleepInterruption | UnobservedInterruption } }
+  | { kind: "session.resumed"; payload: HistoricalTotals }
   | { kind: "break.started"; payload: PhaseTotals & { durationMs: number; deadlineAt: string } }
   | { kind: "break.ended"; payload: PhaseTotals & {
       startSequence: number; reason: BreakEndReason; effectiveAt: string; processedAt: string;
     } }
-  | { kind: "session.finished"; payload: HistoricalTotals | Record<string, never> }
-  | { kind: "note.added" | "note.edited"; payload: { noteId: string; body: string } };
+  | { kind: "session.finished"; payload: (HistoricalTotals & { unverified?: UnverifiedTime }) | Record<string, never> }
+  | { kind: "note.added" | "note.edited"; payload: { noteId: string; body: string; imageId?: string } };
 
 export type SessionEvent = SessionEventData & {
   id: string;
@@ -99,6 +133,7 @@ export interface NoteInput {
   id: string;
   sessionId: string;
   body: string;
+  imageId?: string;
 }
 
 export interface NoteEditInput {
@@ -111,7 +146,9 @@ export type Reply<T> = { ok: true; value: T } | { ok: false; error: string };
 export type View = "archive" | "panel";
 
 export interface SessionTape {
-  snapshot(query: string): Promise<Reply<Snapshot>>;
+  prepareImage(sessionId: string, bytes: Uint8Array): Promise<Reply<{ id: string; preview: string }>>;
+  discardImage(id: string): Promise<Reply<void>>;
+  snapshot(query: string | ArchiveQuery): Promise<Reply<Snapshot>>;
   note(id: string): Promise<Reply<Note>>;
   sessionEvents(query: SessionEventQuery): Promise<Reply<SessionEventPage>>;
   start(title: string): Promise<Reply<void>>;
@@ -120,6 +157,8 @@ export interface SessionTape {
   finish(sessionId: string): Promise<Reply<void>>;
   addNote(note: NoteInput): Promise<Reply<void>>;
   editNote(note: NoteEditInput): Promise<Reply<void>>;
-  show(view: View): Promise<Reply<void>>;
+  show(view: View | "mini"): Promise<Reply<void>>;
+  isMini(): Promise<Reply<boolean>>;
+  onMiniChange(listener: (mini: boolean) => void): () => void;
   onChange(listener: (phaseOnly: boolean) => void): () => void;
 }

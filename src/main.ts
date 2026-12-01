@@ -1,28 +1,46 @@
-import { app, BrowserWindow, dialog, ipcMain, session } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, powerMonitor, protocol, session } from "electron";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Reply, View } from "./contracts";
-import { InputError, Store } from "./store";
+import { HEARTBEAT_MS, InputError, Store } from "./store";
+import { prepareImage, type PreparedImage } from "./note-image";
 
 const windows = new Map<View, BrowserWindow>();
+const draftImages = new WeakMap<BrowserWindow, { sessionId: string; image: PreparedImage }>();
+protocol.registerSchemesAsPrivileged([{ scheme: "note-image", privileges: { standard: true, secure: true } }]);
 let store: Store | undefined;
 let breakTimeout: NodeJS.Timeout | undefined;
+let checkpointTimer: NodeJS.Timeout | undefined;
+let wakeRetry: NodeJS.Timeout | undefined;
 const page = join(__dirname, "../ui/index.html");
+let miniPanel = false;
+let panelSize = { width: 390, height: 540 };
 
-function showWindow(view: View): BrowserWindow {
+function showWindow(view: View, mini = false): BrowserWindow {
   const existing = windows.get(view);
   if (existing) {
     if (existing.isMinimized()) existing.restore();
+    if (view === "panel" && miniPanel !== mini) {
+      if (mini) {
+        const [width, height] = existing.getSize();
+        panelSize = { width, height };
+      }
+      miniPanel = mini;
+      existing.setMinimumSize(330, mini ? 180 : 320);
+      existing.setSize(mini ? 375 : panelSize.width, mini ? 225 : panelSize.height);
+      existing.webContents.send("window:mini-changed", mini);
+    }
     existing.show();
     existing.focus();
     return existing;
   }
 
   const compact = view === "panel";
+  if (compact) miniPanel = mini;
   const win = new BrowserWindow({
     title: compact ? "Session Tape · Quick note" : "Session Tape",
-    width: compact ? 390 : 880, height: compact ? 390 : 760,
-    minWidth: compact ? 330 : 470, minHeight: compact ? 320 : 480,
+    width: compact ? (mini ? 375 : panelSize.width) : 880, height: compact ? (mini ? 225 : panelSize.height) : 760,
+    minWidth: compact ? 330 : 470, minHeight: compact ? (mini ? 180 : 320) : 480,
     show: false, backgroundColor: "#f5f0e5", autoHideMenuBar: true,
     alwaysOnTop: compact && (process.platform !== "linux" || process.env.XDG_SESSION_TYPE === "x11"),
     webPreferences: {
@@ -48,6 +66,14 @@ function notifyWindows(phaseOnly: boolean): void {
   for (const win of windows.values()) win.webContents.send("archive:changed", phaseOnly);
 }
 
+function checkpoint(source: "heartbeat" | "quit"): void {
+  try {
+    store?.checkpoint(source);
+  } catch (error) {
+    console.error("Could not save the session checkpoint.", error);
+  }
+}
+
 function scheduleBreak(db: Store): void {
   clearTimeout(breakTimeout);
   const remaining = db.breakRemainingMs();
@@ -64,15 +90,26 @@ function scheduleBreak(db: Store): void {
   breakTimeout = setTimeout(expire, Math.min(remaining, 2_147_483_647));
 }
 
-function register<T>(channel: string, run: (payload: unknown) => T, changes?: "archive" | "phase"): void {
-  ipcMain.handle(channel, (event, payload: unknown): Reply<T> => {
-    const trusted = [...windows.entries()].some(([view, win]) =>
+function handleWake(db: Store): void {
+  clearTimeout(wakeRetry);
+  try {
+    if (db.wake()) notifyWindows(true);
+    scheduleBreak(db);
+  } catch (error) {
+    console.error("Could not save the wake observation. Retrying.", error);
+    wakeRetry = setTimeout(() => handleWake(db), 1000);
+  }
+}
+
+function register<T>(channel: string, run: (payload: unknown, win: BrowserWindow) => T | Promise<T>, changes?: "archive" | "phase"): void {
+  ipcMain.handle(channel, async (event, payload: unknown): Promise<Reply<T>> => {
+    const trusted = [...windows.entries()].find(([view, win]) =>
       win.webContents === event.sender && event.senderFrame === win.webContents.mainFrame &&
       event.senderFrame.url === pathToFileURL(page).href + "?view=" + view
     );
     if (!trusted) return { ok: false, error: "Unrecognized application window." };
     try {
-      const value = run(payload);
+      const value = await run(payload, trusted[1]);
       if (changes) {
         notifyWindows(changes === "phase");
         scheduleBreak(store!);
@@ -90,8 +127,31 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   app.on("second-instance", () => { if (app.isReady() && store) showWindow("archive"); });
   app.whenReady().then(() => {
-    const db = new Store(join(app.getPath("userData"), "session-tape.sqlite"));
+    const db = new Store(join(app.getPath("userData"), "session-tape.sqlite"), undefined, {
+      onPhaseChange() {
+        clearTimeout(breakTimeout);
+        notifyWindows(true);
+      },
+    });
     store = db;
+    powerMonitor.on("suspend", () => {
+      clearTimeout(breakTimeout);
+      clearTimeout(wakeRetry);
+      try {
+        db.suspend();
+      } catch (error) {
+        console.error("Could not save the suspend checkpoint. It will be retried on wake.", error);
+      }
+      notifyWindows(true);
+    });
+    powerMonitor.on("resume", () => handleWake(db));
+    checkpointTimer = setInterval(() => checkpoint("heartbeat"), HEARTBEAT_MS);
+    protocol.handle("note-image", request => {
+      const match = /^note-image:\/\/saved\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/(thumb|full)$/.exec(request.url);
+      const image = match && db.noteImage(match[1], match[2] === "thumb");
+      return image ? new Response(new Uint8Array(image.bytes), { headers: { "Content-Type": image.mime } })
+        : new Response(null, { status: 404 });
+    });
     scheduleBreak(db);
     session.defaultSession.setPermissionRequestHandler((_contents, _permission, respond) => respond(false));
     session.defaultSession.setPermissionCheckHandler(() => false);
@@ -102,12 +162,28 @@ if (!app.requestSingleInstanceLock()) {
     register("session:phase", input => db.changePhase(input), "phase");
     register("session:break", input => db.startBreak(input), "phase");
     register("session:finish", id => db.finish(id), "archive");
-    register("note:add", note => db.addNote(note), "archive");
+    register("image:prepare", async (input, win) => {
+      const { sessionId, bytes } = (input ?? {}) as { sessionId?: string; bytes?: unknown };
+      if (typeof sessionId !== "string") throw new InputError("Select an active session.");
+      const image = await prepareImage(bytes);
+      draftImages.set(win, { sessionId, image });
+      return { id: image.id, preview: "data:image/png;base64," + image.thumbnail.toString("base64") };
+    });
+    register("image:discard", (id, win) => {
+      if (draftImages.get(win)?.image.id === id) draftImages.delete(win);
+    });
+    register("note:add", (note, win) => {
+      const draft = draftImages.get(win);
+      const fields = (note ?? {}) as { sessionId?: string; imageId?: string };
+      db.addNote(note, draft && draft.sessionId === fields.sessionId ? draft.image : undefined);
+      if (draft && fields.imageId === draft.image.id) draftImages.delete(win);
+    }, "archive");
     register("note:edit", note => db.editNote(note), "archive");
     register("window:show", view => {
-      if (view !== "archive" && view !== "panel") throw new InputError("Unknown window.");
-      showWindow(view);
+      if (view !== "archive" && view !== "panel" && view !== "mini") throw new InputError("Unknown window.");
+      showWindow(view === "mini" ? "panel" : view, view === "mini");
     });
+    register("window:is-mini", (_input, win) => win === windows.get("panel") && miniPanel);
     const archive = showWindow("archive");
     const copy = db.upgradeCopyPath;
     if (copy) {
@@ -131,6 +207,9 @@ if (!app.requestSingleInstanceLock()) {
   app.on("window-all-closed", () => app.quit());
   app.on("will-quit", () => {
     clearTimeout(breakTimeout);
+    clearTimeout(wakeRetry);
+    clearInterval(checkpointTimer);
+    checkpoint("quit");
     store?.close();
   });
 }

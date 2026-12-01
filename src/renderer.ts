@@ -11,7 +11,18 @@ const noteForm = element<HTMLFormElement>("note-form");
 const titleField = element<HTMLInputElement>("title");
 const bodyField = element<HTMLTextAreaElement>("note");
 const searchField = element<HTMLInputElement>("search");
+const sessionFilter = element<HTMLSelectElement>("session-filter");
+const sizeField = element<HTMLSelectElement>("page-size");
+const prevPage = element<HTMLButtonElement>("prev-page");
+const nextPage = element<HTMLButtonElement>("next-page");
+let pageNumber = 1;
 const saveButton = element<HTMLButtonElement>("save-note");
+const imagePicker = element<HTMLInputElement>("image-file");
+const chooseImage = element<HTMLButtonElement>("choose-image");
+const removeImage = element<HTMLButtonElement>("remove-image");
+const preview = element<HTMLImageElement>("image-preview");
+const viewer = element<HTMLDialogElement>("image-viewer");
+const fullImage = element<HTMLImageElement>("full-image");
 const phaseButton = element<HTMLButtonElement>("change-phase");
 const breakForm = element<HTMLFormElement>("break-form");
 const breakLength = element<HTMLSelectElement>("break-length");
@@ -21,6 +32,9 @@ const focusTime = element("focus-time");
 const breakTime = element("break-time");
 const pausedTime = element("paused-time");
 const totalTime = element("total-time");
+const unverifiedClock = element("unverified-clock");
+const unverifiedTime = element("unverified-time");
+const unknownGaps = element("unknown-gaps");
 const clockNote = element("clock-note");
 const finishButton = element<HTMLButtonElement>("finish");
 const clearDraft = element<HTMLButtonElement>("clear-draft");
@@ -28,10 +42,22 @@ const notice = element("status");
 let active: import("./contracts").Session | null = null;
 let draftSession: string | null = null;
 let pendingNote: import("./contracts").NoteInput | null = null;
+let imageId: string | undefined;
+let importing = false;
 let reading = 0;
 let saving = false;
 let notesPending = true;
 let clockInterval: number | undefined;
+let mini = false;
+function setMini(value: boolean): void {
+  mini = value;
+  document.body.classList.toggle("mini", value);
+  element("mini-mode").textContent = value ? "Expand panel" : "Mini player";
+}
+const unsubscribeMini = api.onMiniChange(setMini);
+if (panel) void api.isMini().then(result => { if (result.ok) setMini(result.value); });
+element("mini-mode").addEventListener("click", () => { void apply(api.show(mini ? "panel" : "mini")); });
+
 type ArchiveNote = import("./contracts").Note;
 const editDialog = element<HTMLDialogElement>("edit-dialog");
 const editForm = element<HTMLFormElement>("edit-form");
@@ -49,6 +75,9 @@ element("switch").textContent = panel ? "Open archive" : "Open panel";
 element("archive").hidden = panel;
 finishButton.hidden = panel;
 element("shortcut").textContent = /mac/i.test(navigator.platform) ? "⌘ + Enter" : "Ctrl + Enter";
+element("snip-hint").textContent = /Win/i.test(navigator.platform) ? "Win + Shift + S to snip. Copy your marked-up image and paste it here."
+  : /Mac/i.test(navigator.platform) ? "Control + Shift + Command + 4 to copy a selection. Paste it here."
+  : "Use your desktop screenshot tool, then paste here or choose a PNG or JPEG.";
 
 function showStatus(message: string, error = false): void {
   notice.textContent = message;
@@ -56,12 +85,68 @@ function showStatus(message: string, error = false): void {
 }
 
 function controls(): void {
-  const orphan = Boolean(bodyField.value && draftSession && draftSession !== active?.id);
+  const orphan = Boolean((bodyField.value || imageId || importing) && draftSession && draftSession !== active?.id);
   noteForm.hidden = !active && !orphan;
-  saveButton.disabled = saving || !active || orphan;
+  saveButton.disabled = saving || importing || !active || orphan;
+  chooseImage.disabled = saveButton.disabled;
+  removeImage.disabled = saving || importing;
+  clearDraft.disabled = saving || importing;
+  bodyField.required = !imageId;
   clearDraft.hidden = !orphan;
-  if (orphan) showStatus("The original session is closed. Copy this draft or clear it to continue.", true);
+  if (orphan) showStatus("The original session is closed. Copy any text you need, then clear this draft.", true);
 }
+
+async function attachFile(file: File): Promise<void> {
+  if (chooseImage.disabled || !active) return;
+  if (file.size > 20 * 1024 * 1024) { showStatus("Choose a PNG or JPEG up to 20 MiB.", true); return; }
+  const sessionId = active.id;
+  draftSession = sessionId;
+  importing = true;
+  controls();
+  try {
+    const result = await api.prepareImage(sessionId, new Uint8Array(await file.arrayBuffer()));
+    if (!result.ok) { showStatus(result.error, true); return; }
+    imageId = result.value.id;
+    pendingNote = null;
+    preview.src = result.value.preview;
+    element("image-draft").hidden = false;
+    showStatus("Image attached. Add an optional caption, then save.");
+  } catch {
+    showStatus("Could not load the image. Try choosing the file again.", true);
+  } finally {
+    importing = false;
+    if (!imageId && !bodyField.value) draftSession = null;
+    controls();
+  }
+}
+
+function clearImage(): void {
+  if (imageId) void api.discardImage(imageId).catch(() => {});
+  imageId = undefined;
+  pendingNote = null;
+  preview.removeAttribute("src");
+  element("image-draft").hidden = true;
+}
+
+chooseImage.addEventListener("click", () => imagePicker.click());
+imagePicker.addEventListener("change", () => {
+  const file = imagePicker.files?.[0];
+  imagePicker.value = "";
+  if (file) void attachFile(file);
+});
+noteForm.addEventListener("paste", event => {
+  const file = Array.from(event.clipboardData?.files ?? []).find(item => item.type.startsWith("image/"));
+  if (!file) return;
+  event.preventDefault();
+  void attachFile(file);
+});
+removeImage.addEventListener("click", () => {
+  clearImage();
+  if (!bodyField.value) draftSession = null;
+  showStatus("");
+  controls();
+});
+viewer.addEventListener("close", () => fullImage.removeAttribute("src"));
 
 function setDuration(node: HTMLElement, ms: number | null, roundUp = false): void {
   let value = "—";
@@ -79,10 +164,21 @@ function showClocks({ active: session, clock, breakRemainingMs: remaining }: imp
   window.clearInterval(clockInterval);
   countdown.hidden = remaining === null;
   clockNote.hidden = !clock?.partial;
+  const gaps = clock?.unverified;
+  clockNote.textContent = gaps
+    ? "Total elapsed includes the known unverified intervals estimated from the system clock."
+    : "Times are measured minimums. Earlier intervals may be missing.";
+  unverifiedClock.hidden = !gaps;
+  if (gaps) {
+    const hasKnownTime = gaps.knownMs > 0 || gaps.unknownIntervals === 0;
+    if (hasKnownTime) setDuration(unverifiedTime, gaps.knownMs);
+    else unverifiedTime.textContent = "";
+    unknownGaps.textContent = gaps.unknownIntervals ? (hasKnownTime ? " + unknown" : "Unknown") : "";
+  }
   if (!session) return;
   const sampledAt = performance.now();
   const tick = () => {
-    const delta = performance.now() - sampledAt;
+    const delta = clock?.frozen ? 0 : performance.now() - sampledAt;
     const phase = session.phase;
     setDuration(focusTime, clock && phase ? clock.focusMs + (phase === "focus" ? delta : 0) : null);
     setDuration(pausedTime, clock && phase ? clock.pausedMs + (phase === "paused" ? delta : 0) : null);
@@ -98,7 +194,8 @@ function updateEditControls(): void {
   editField.readOnly = editSaving;
   element<HTMLButtonElement>("cancel-edit").disabled = editSaving;
   element<HTMLButtonElement>("review-edit").disabled = editSaving;
-  editSubmit.disabled = editSaving || competingVersion !== null || !editField.value.trim();
+  editField.required = !editBase?.imageId;
+  editSubmit.disabled = editSaving || competingVersion !== null || (editField.required && !editField.value.trim());
 }
 
 function openEditor(note: ArchiveNote, trigger: HTMLElement, versionIndex = 0): void {
@@ -177,7 +274,21 @@ function noteCard(note: ArchiveNote, historyOpen?: boolean): HTMLLIElement {
   edit.className = "quiet";
   edit.textContent = "Edit";
   edit.addEventListener("click", () => openEditor(note, edit));
-  row.append(meta, body, edit);
+  row.append(meta);
+  if (note.imageId) {
+    const url = "note-image://saved/" + note.imageId;
+    const thumbnail = document.createElement("img");
+    thumbnail.loading = "lazy";
+    thumbnail.alt = "Open full-size image" + (note.body ? ": " + note.body.slice(0, 120) : "");
+    thumbnail.src = url + "/thumb";
+    const open = document.createElement("button");
+    open.type = "button";
+    open.className = "image-thumb";
+    open.append(thumbnail);
+    open.addEventListener("click", () => { fullImage.src = url + "/full"; viewer.showModal(); });
+    row.append(open);
+  }
+  row.append(body, edit);
   if (note.versions.length > 1) {
     const history = document.createElement("details");
     history.className = "version-history";
@@ -214,7 +325,8 @@ async function refresh(phaseOnly = false): Promise<void> {
   const generation = ++reading;
   try {
     const query = panel ? "" : searchField.value.trim();
-    const result = await api.snapshot(query);
+    const result = await api.snapshot(panel ? "" : { search: query, sessionId: sessionFilter.value || null,
+      page: pageNumber, pageSize: Number(sizeField.value) });
     if (generation !== reading) return;
     if (!result.ok) { showStatus(result.error, true); return; }
     const previous = active;
@@ -235,6 +347,16 @@ async function refresh(phaseOnly = false): Promise<void> {
     controls();
     if (panel || !notesPending) return;
     notesPending = false;
+    const page = result.value.archivePage!;
+    pageNumber = page.page;
+    const selected = sessionFilter.value;
+    sessionFilter.replaceChildren(new Option("All sessions", ""), ...page.sessions.map(s =>
+      new Option(s.title + " · " + new Date(s.startedAt).toLocaleString(), s.id)));
+    sessionFilter.value = selected;
+    element("pages").hidden = page.pages <= 1;
+    element("page-count").textContent = `Page ${page.page} of ${page.pages} · ${page.total} notes`;
+    prevPage.disabled = page.page <= 1;
+    nextPage.disabled = page.page >= page.pages;
     const list = element("notes");
     checkEditBase(result.value.notes);
     const expanded = new Map<string, boolean>();
@@ -248,7 +370,7 @@ async function refresh(phaseOnly = false): Promise<void> {
     list.replaceChildren(...cards);
     const empty = element("empty");
     empty.hidden = cards.length !== 0;
-    empty.textContent = searchField.value.trim() ? "No matching notes." : "Saved notes will appear here.";
+    empty.textContent = searchField.value.trim() || selected ? "No matching notes." : "Saved notes will appear here.";
   } catch {
     if (generation === reading) showStatus("Could not load the archive. Reopen the window to retry.", true);
   }
@@ -361,19 +483,20 @@ breakForm.addEventListener("submit", async event => {
 
 finishButton.addEventListener("click", async () => {
   if (!active) return;
-  if (bodyField.value.trim()) { showStatus("Save or clear your draft before finishing this session.", true); return; }
+  if (bodyField.value.trim() || imageId || importing) { showStatus("Save or clear your draft before finishing this session.", true); return; }
   finishButton.disabled = true;
   if (await apply(api.finish(active.id))) { showStatus("Session finished."); await refresh(); }
   finishButton.disabled = false;
 });
 
 bodyField.addEventListener("input", () => {
-  if (!bodyField.value) draftSession = null;
+  if (!bodyField.value && !imageId && !importing) draftSession = null;
   else if (!draftSession) draftSession = active?.id ?? null;
   pendingNote = null;
   controls();
 });
 clearDraft.addEventListener("click", () => {
+  clearImage();
   bodyField.value = "";
   draftSession = null;
   pendingNote = null;
@@ -382,13 +505,14 @@ clearDraft.addEventListener("click", () => {
 });
 noteForm.addEventListener("submit", async event => {
   event.preventDefault();
-  if (saving || !active || (draftSession && draftSession !== active.id)) return;
-  if (!bodyField.value.trim()) { showStatus("Enter a note first.", true); return; }
-  pendingNote ??= { id: crypto.randomUUID(), sessionId: active.id, body: bodyField.value };
+  if (saving || importing || !active || (draftSession && draftSession !== active.id)) return;
+  if (!bodyField.value.trim() && !imageId) { showStatus("Enter a note or attach an image first.", true); return; }
+  pendingNote ??= { id: crypto.randomUUID(), sessionId: active.id, body: bodyField.value, imageId };
   saving = true;
   bodyField.readOnly = true;
   controls();
   if (await apply(api.addNote(pendingNote))) {
+    clearImage();
     bodyField.value = "";
     draftSession = null;
     pendingNote = null;
@@ -408,11 +532,22 @@ bodyField.addEventListener("keydown", event => {
   }
 });
 element("switch").addEventListener("click", () => { void apply(api.show(panel ? "archive" : "panel")); });
-searchField.addEventListener("input", () => void refresh());
+function resetPage(): void { pageNumber = 1; void refresh(); }
+searchField.addEventListener("input", resetPage);
+sessionFilter.addEventListener("change", resetPage);
+sizeField.addEventListener("change", resetPage);
+function turnPage(direction: number): void {
+  prevPage.disabled = nextPage.disabled = true;
+  pageNumber += direction;
+  void refresh();
+}
+prevPage.addEventListener("click", () => turnPage(-1));
+nextPage.addEventListener("click", () => turnPage(1));
 const unsubscribe = api.onChange(phaseOnly => void refresh(phaseOnly));
 document.addEventListener("visibilitychange", () => { if (!document.hidden) void refresh(true); });
 window.addEventListener("pagehide", () => {
   window.clearInterval(clockInterval);
   unsubscribe();
+  unsubscribeMini();
 }, { once: true });
 void refresh();

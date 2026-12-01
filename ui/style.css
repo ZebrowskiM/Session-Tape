@@ -22,6 +22,13 @@ button.quiet:hover { background: #e9e7db; }
 button:disabled { opacity: .55; cursor: wait; }
 :focus-visible { outline: 3px solid #976122; outline-offset: 2px; }
 .note-actions { margin-top: 11px; }
+.attach-controls, #image-draft { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.attach-controls small { color: #465e58; flex: 1 1 150px; }
+#image-preview, .image-thumb img { display: block; max-width: 100%; max-height: 130px; object-fit: contain; }
+.image-thumb { padding: 3px; max-width: 100%; margin: 6px 0; background: white; }
+#image-viewer { max-width: 90vw; max-height: 85vh; overflow: auto; border: 1px solid #a8b2a6; border-radius: 8px; }
+#image-viewer form { position: sticky; top: 0; left: 0; width: fit-content; margin-bottom: 6px; }
+#full-image { display: block; }
 #shortcut, #status, #empty { color: #465e58; font-size: 13px; }
 #status { min-height: 1.4em; margin: 7px 1px 16px; }
 #status.error { color: #922d1c; }
@@ -37,6 +44,10 @@ button:disabled { opacity: .55; cursor: wait; }
 #break-minutes { flex: 0 1 6em; }
 #countdown { font-variant-numeric: tabular-nums; }
 .archive-head { flex-wrap: wrap; margin-bottom: 10px; }
+.archive-filters, #pages { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin: 10px 0; }
+.archive-filters label { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
+.archive-filters select { max-width: 20rem; min-width: 0; font: inherit; color: inherit; }
+#pages { justify-content: center; }
 #search { flex: 0 1 245px; }
 #notes { list-style: none; padding: 0; margin: 0; }
 #notes li { border-top: 1px solid #c9cabe; padding: 13px 0; }
@@ -61,3 +72,12 @@ button:disabled { opacity: .55; cursor: wait; }
 .panel .session-head { margin-bottom: 9px; }
 .panel .session-head h2 { font-size: 16px; }
 .panel #status { margin-bottom: 0; }
+.window-controls { display: flex; gap: 6px; }
+.panel .window-controls button { padding: 6px 8px; }
+.panel .wordmark span, .mini #heading, .mini #note-form, .mini #break-form { display: none; }
+.mini header, .mini main { padding: 5px 10px; }
+.mini .desk { padding: 6px 8px; }
+.mini .session-head, .mini .phase-controls, .mini .session-clocks { margin: 0 0 3px; }
+.mini .session-head h2 { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.mini .phase-controls button { padding: 2px 8px; }
+.mini #status:empty { display: none; }

@@ -2,6 +2,8 @@ import { contextBridge, ipcRenderer } from "electron";
 import type { SessionTape } from "./contracts";
 
 const bridge: SessionTape = {
+  prepareImage: (sessionId, bytes) => ipcRenderer.invoke("image:prepare", { sessionId, bytes }),
+  discardImage: id => ipcRenderer.invoke("image:discard", id),
   snapshot: query => ipcRenderer.invoke("archive:snapshot", query),
   note: id => ipcRenderer.invoke("note:read", id),
   sessionEvents: query => ipcRenderer.invoke("session:events", query),
@@ -12,6 +14,12 @@ const bridge: SessionTape = {
   addNote: note => ipcRenderer.invoke("note:add", note),
   editNote: note => ipcRenderer.invoke("note:edit", note),
   show: view => ipcRenderer.invoke("window:show", view),
+  isMini: () => ipcRenderer.invoke("window:is-mini"),
+  onMiniChange: listener => {
+    const notify = (_event: Electron.IpcRendererEvent, mini: boolean) => listener(mini);
+    ipcRenderer.on("window:mini-changed", notify);
+    return () => ipcRenderer.removeListener("window:mini-changed", notify);
+  },
   onChange: listener => {
     const notify = (_event: Electron.IpcRendererEvent, phaseOnly: boolean) => listener(phaseOnly);
     ipcRenderer.on("archive:changed", notify);

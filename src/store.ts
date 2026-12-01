@@ -1,13 +1,26 @@
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import type { BreakEndReason, BreakRequest, Note, NoteVersion, PhaseChange, PhaseTarget, PhaseTotals, Session, SessionEvent, SessionEventData, SessionEventPage, Snapshot } from "./contracts";
+import type { ArchiveQuery, BreakEndReason, BreakRequest, Note, NoteVersion, PhaseChange, PhaseTarget, PhaseTotals, Session, SessionEvent, SessionEventData, SessionEventPage, Snapshot, SleepInterruption, UnobservedInterruption, UnverifiedTime } from "./contracts";
 import { saveMigrationSnapshot } from "./migration-snapshot";
 import { migrateSessionEvents, phaseEventKinds } from "./session-events";
+import type { PreparedImage } from "./note-image";
+import { InputError } from "./input-error";
+export { InputError } from "./input-error";
 
-const CURRENT_SCHEMA_VERSION = 6;
+const CURRENT_SCHEMA_VERSION = 9;
 const EVENT_PAGE_SIZE = 100;
+export const HEARTBEAT_MS = 15_000;
+const GAP_MS = 2 * HEARTBEAT_MS;
 
-export class InputError extends Error {}
+type CheckpointSource = "transition" | "heartbeat" | "quit" | "suspend";
+type Observation = { at: Date; now: number };
+
+interface Checkpoint {
+  observed_at: string;
+  phase_ms: number;
+  total_ms: number;
+  source: CheckpointSource;
+}
 
 interface BreakTimer {
   deadline: number; // Monotonic time in this process.
@@ -18,6 +31,7 @@ interface PhaseAnchor {
   sessionId: string;
   sequence: number;
   at: number;
+  carriedMs?: number; // Observed in this phase before this process opened the archive.
   timer?: BreakTimer;
 }
 
@@ -61,27 +75,71 @@ export class Store {
 
   private phaseAnchor: PhaseAnchor | null = null;
 
-  constructor(path: string, private readonly monotonicNow: () => number = () => performance.now()) {
+  // Freeze at the first power notification, even if SQLite needs a retry.
+  private sleep: { sessionId: string; sequence: number; suspended: Observation; woke?: Observation } | null = null;
+
+  private lastSample?: Observation;
+
+  // Only the single-instance desktop process can interpret an open archive as a process restart.
+  constructor(path: string, private readonly monotonicNow: () => number = () => performance.now(),
+              private readonly clockOwner?: { onPhaseChange(): void }) {
     this.db = new DatabaseSync(path);
     try {
       this.db.function("unicode_lower", { deterministic: true }, value =>
         typeof value === "string" ? caseFold(value) : value);
       this.db.exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;");
       this.upgradeCopyPath = this.upgrade();
-      // Only intervals observed in this process can extend the last committed phase totals.
-      const active = this.active();
-      if (active) {
-        const now = Math.floor(this.monotonicNow());
-        this.clockOrigin = { sessionId: active.id, monotonicMs: now, recoveredMinimumMs: this.recoveredTotal(active) };
-        const timer = active.phase === "break" ? this.breakTimer(active, now, new Date()) : undefined;
-        this.phaseAnchor = { sessionId: active.id, sequence: active.phaseSequence, at: now, timer };
-        if (timer?.overdueOnOpen) this.expireBreak();
-      }
+      this.transaction(this.clockOwner ? "write" : "read", () => this.restoreClock());
     } catch (error) {
-      // Closing rolls back any uncommitted migration.
       this.db.close();
       throw error;
     }
+  }
+
+  private sample(): Observation {
+    return { now: Math.floor(this.monotonicNow()), at: new Date() };
+  }
+
+  private restoreClock(): void {
+    const active = this.active();
+    if (!active) return;
+    const end = this.sample();
+    const saved = this.readCheckpoint(active);
+    if (saved?.source === "suspend") {
+      this.recoverSleep(active.id, end, "reopen");
+      return;
+    }
+    const minimum = this.recoveredTotal(active, saved?.total_ms);
+    const sinceSaved = saved ? end.at.getTime() - Date.parse(saved.observed_at) : NaN;
+    // An immediate relaunch of the same recovery must not append another pause. A later outage is a new gap.
+    const alreadyRecovered = saved?.phase_ms === 0 && active.phase === "paused" && sinceSaved >= 0 && sinceSaved < GAP_MS
+      && this.db.prepare(`SELECT 1 FROM session_events WHERE session_id = ? AND sequence = ?
+        AND json_type(payload, '$.interruption') = 'object'`).get(active.id, active.phaseSequence);
+    if (this.clockOwner && saved?.source !== "quit" && !alreadyRecovered) {
+      // Older releases could commit a timed note after the last checkpoint. Its time is already in minimum.
+      const latest = this.db.prepare(`SELECT occurred_at FROM session_events WHERE session_id = ?
+        AND sequence >= ? AND sequence_source = 'recorded' AND (? IS NULL OR elapsed_ms > ?)
+        ORDER BY sequence DESC LIMIT 1`).get(active.id, active.phaseSequence, saved?.total_ms ?? null, saved?.total_ms ?? null);
+      const lastAt = latest ? String(latest.occurred_at) : saved?.observed_at ?? null;
+      const wallMs = lastAt === null ? NaN : end.at.getTime() - Date.parse(lastAt);
+      const rolledBack = latest && saved && Date.parse(String(latest.occurred_at)) < Date.parse(saved.observed_at);
+      this.recordInterruption(active, saved?.phase_ms ?? 0, minimum, end, {
+        observation: "unclean-restart", lastObservedAt: lastAt, observedAgainAt: end.at.toISOString(),
+        unverifiedMs: wallMs >= 0 && !rolledBack ? wallMs : null,
+      });
+      return;
+    }
+    this.clockOrigin = { sessionId: active.id, monotonicMs: end.now, recoveredMinimumMs: minimum };
+    this.phaseAnchor = { sessionId: active.id, sequence: active.phaseSequence, at: end.now, carriedMs: saved?.phase_ms ?? 0 };
+    this.lastSample = end;
+    if (active.phase === "break") {
+      this.phaseAnchor.timer = this.breakTimer(active, end.now, end.at);
+      if (this.settleBreak(active, end.now, end.at)) {
+        this.observePhase(this.active(), end.now, end.at, "transition");
+        return;
+      }
+    }
+    if (this.clockOwner && saved?.source === "quit") this.observePhase(active, end.now, end.at, "heartbeat");
   }
 
   private upgrade(): string | null {
@@ -132,7 +190,34 @@ export class Store {
       }
       if (version === 2 || version === 3 || version === 4 || version === 5) {
         migrateSessionEvents(this.db, version);
-        this.db.exec("PRAGMA user_version = 6");
+        version = 6;
+      }
+      if (version === 6) {
+        this.db.exec(`CREATE TABLE note_images (
+          id TEXT PRIMARY KEY, note_id TEXT NOT NULL UNIQUE REFERENCES notes(id) ON DELETE CASCADE,
+          mime TEXT NOT NULL CHECK(mime IN ('image/png','image/jpeg')),
+          width INTEGER NOT NULL CHECK(width > 0), height INTEGER NOT NULL CHECK(height > 0),
+          sha256 TEXT NOT NULL, bytes BLOB NOT NULL, thumbnail BLOB NOT NULL
+        ) STRICT;`);
+        this.db.exec("PRAGMA user_version = 7");
+        version = 7;
+      }
+      if (version === 7 || version === 8) {
+        if (version === 8) this.db.exec("ALTER TABLE session_checkpoints RENAME TO checkpoints_v8");
+        this.db.exec(`CREATE TABLE session_checkpoints (
+          session_id TEXT PRIMARY KEY, phase_sequence INTEGER NOT NULL,
+          observed_at TEXT NOT NULL, source TEXT NOT NULL CHECK(source IN ('transition','heartbeat','quit','suspend')),
+          phase_ms INTEGER NOT NULL CHECK(phase_ms >= 0), total_ms INTEGER NOT NULL CHECK(total_ms >= phase_ms),
+          FOREIGN KEY (session_id, phase_sequence) REFERENCES session_events(session_id, sequence) ON DELETE CASCADE
+        ) STRICT;`);
+        if (version === 8) {
+          this.db.exec(`INSERT INTO session_checkpoints(session_id, phase_sequence, observed_at, source, phase_ms, total_ms)
+            SELECT session_id, phase_sequence, observed_at, source, phase_ms, total_ms FROM checkpoints_v8;
+            DROP TABLE checkpoints_v8;`);
+        }
+        this.db.exec(`CREATE INDEX session_sleep_gaps ON session_events(session_id)
+          WHERE kind = 'session.paused' AND json_type(payload, '$.interruption') = 'object'`);
+        this.db.exec("PRAGMA user_version = 9");
       } else if (version !== CURRENT_SCHEMA_VERSION) {
         throw new Error("This database was created by a different version of Session Tape.");
       }
@@ -152,6 +237,8 @@ export class Store {
 
   private transaction<T>(mode: "read" | "write", action: () => T): T {
     const originalAnchor = this.phaseAnchor;
+    const originalClock = this.clockOrigin;
+    const originalSample = this.lastSample;
     this.db.exec(mode === "write" ? "BEGIN IMMEDIATE" : "BEGIN");
     try {
       const result = action();
@@ -159,6 +246,8 @@ export class Store {
       return result;
     } catch (error) {
       this.phaseAnchor = originalAnchor;
+      this.clockOrigin = originalClock;
+      this.lastSample = originalSample;
       if (this.db.isTransaction) this.db.exec("ROLLBACK");
       throw error;
     }
@@ -181,7 +270,7 @@ export class Store {
     return Math.floor(now) - this.clockOrigin.monotonicMs;
   }
 
-  private recoveredTotal(active: Session): number {
+  private recoveredTotal(active: Session, savedTotal?: number): number {
     // A note can prove the original clock ran past its last phase checkpoint.
     // Carry only that difference forward alongside all checkpointed phase time.
     const row = this.db.prepare(`SELECT
@@ -189,6 +278,8 @@ export class Store {
         ORDER BY sequence DESC LIMIT 1) AS lastEvent,
       (SELECT elapsed_ms FROM session_events WHERE session_id = ? AND elapsed_ms IS NOT NULL
         AND kind IN (${phaseEventKinds}) ORDER BY sequence DESC LIMIT 1) AS lastPhase`).get(active.id, active.id)!;
+    // A timed note after the heartbeat can raise the total without identifying its phase time.
+    if (savedTotal !== undefined) return Math.max(savedTotal, Number(row.lastEvent ?? 0));
     const beyondCheckpoint = Math.max(0, Number(row.lastEvent ?? 0) - Number(row.lastPhase ?? 0));
     return active.focusMs + active.breakMs + active.pausedMs + beyondCheckpoint;
   }
@@ -228,16 +319,25 @@ export class Store {
     return row ? row as unknown as Session : null;
   }
 
-  private phaseTotals(active: Session, now: number): PhaseTotals {
-    const totals = { focusMs: active.focusMs, pausedMs: active.pausedMs, breakMs: active.breakMs };
+  private measuredPhaseMs(active: Session, now: number): number {
     const anchor = this.phaseAnchor;
-    if (anchor?.sessionId === active.id && anchor.sequence === active.phaseSequence) {
-      const duration = now - anchor.at;
-      if (active.phase === "focus") totals.focusMs += duration;
-      if (active.phase === "paused") totals.pausedMs += duration;
-      if (active.phase === "break") totals.breakMs += duration;
+    if (!active.phase || anchor?.sessionId !== active.id || anchor.sequence !== active.phaseSequence) return 0;
+    return (anchor.carriedMs ?? 0) + now - anchor.at;
+  }
+
+  private phaseTotals(active: Session, now: number, committing = false): PhaseTotals {
+    let duration = this.measuredPhaseMs(active, now);
+    if (committing) {
+      // Another connection may have checkpointed this phase since we last observed it.
+      const saved = this.db.prepare(`SELECT phase_ms FROM session_checkpoints WHERE session_id = ?
+        AND phase_sequence = ?`).get(active.id, active.phaseSequence);
+      duration = Math.max(duration, Number(saved?.phase_ms ?? 0));
     }
-    return totals;
+    return {
+      focusMs: active.focusMs + (active.phase === "focus" ? duration : 0),
+      pausedMs: active.pausedMs + (active.phase === "paused" ? duration : 0),
+      breakMs: active.breakMs + (active.phase === "break" ? duration : 0),
+    };
   }
 
   private breakTimer(active: Session, now: number, at: Date): BreakTimer {
@@ -246,7 +346,8 @@ export class Store {
       return anchor.timer;
     }
     // Across processes only the persisted UTC deadline survives. Count from this observation.
-    const remaining = Math.min(active.breakDurationMs!, Date.parse(active.breakDeadlineAt!) - at.getTime());
+    const carried = anchor?.sessionId === active.id && anchor.sequence === active.phaseSequence ? anchor.carriedMs ?? 0 : 0;
+    const remaining = Math.min(active.breakDurationMs! - carried, Date.parse(active.breakDeadlineAt!) - at.getTime());
     return { deadline: now + Math.max(0, remaining), overdueOnOpen: remaining <= 0 };
   }
 
@@ -255,6 +356,7 @@ export class Store {
   }
 
   breakRemainingMs(active = this.active()): number | null {
+    if (this.sleep) return null;
     const now = Math.floor(this.monotonicNow());
     const deadline = this.breakDeadline(active, now);
     return deadline === null ? null : Math.max(0, deadline - now);
@@ -264,7 +366,7 @@ export class Store {
     const expired = reason === "expired" || reason === "overdue-on-reopen";
     const effectiveAt = expired ? active.breakDeadlineAt! : processed.toISOString();
     const phase = reason === "finish" ? "finished" : reason === "overdue-on-reopen" ? "paused" : "focus";
-    const totals = this.phaseTotals(active, boundary);
+    const totals = this.phaseTotals(active, boundary, true);
     const sequence = this.appendEvent(`${active.id}:break-end:${active.phaseSequence}`, active.id, processed, {
       kind: "break.ended",
       payload: { ...totals, startSequence: active.phaseSequence, reason, effectiveAt, processedAt: processed.toISOString() },
@@ -282,32 +384,193 @@ export class Store {
   }
 
   expireBreak(): boolean {
-    return this.transaction("write", () => this.settleBreak(this.active(), Math.floor(this.monotonicNow()), new Date()));
+    if (this.sleep) return false;
+    return this.writeTimed((_active, _now, _at, expired) => expired);
   }
 
   // A save, phase command or Finish can reach the write lock before the scheduled callback.
-  private writeTimed<T>(action: (active: Session | null, now: number, at: Date) => T): T {
+  private writeTimed<T>(action: (active: Session | null, now: number, at: Date, expired: boolean) => T): T {
+    this.checkContinuity();
     return this.transaction("write", () => {
       const active = this.active();
+      if (this.sleep || (active && this.readCheckpoint(active)?.source === "suspend")) {
+        throw new InputError("Session timing will be available after wake recovery.");
+      }
       const now = Math.floor(this.monotonicNow());
       const at = new Date();
+      const previous = this.phaseAnchor;
       const expired = this.settleBreak(active, now, at);
-      return action(expired ? this.active() : active, now, at);
+      const result = action(expired ? this.active() : active, now, at, expired);
+      if (previous !== this.phaseAnchor) this.observePhase(this.active(), now, at, "transition");
+      else if (this.clockOwner) this.observePhase(this.active(), now, at, "heartbeat");
+      return result;
     });
   }
 
+  private saveCheckpoint(id: string, sequence: number, sample: Observation, source: CheckpointSource,
+                         phaseMs: number, totalMs: number): void {
+    const result = this.db.prepare(`INSERT INTO session_checkpoints(session_id, phase_sequence, observed_at, source, phase_ms, total_ms)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(session_id) DO UPDATE SET phase_sequence=excluded.phase_sequence, observed_at=excluded.observed_at,
+        source=excluded.source, phase_ms=CASE WHEN excluded.phase_sequence = phase_sequence
+          THEN max(phase_ms, excluded.phase_ms) ELSE excluded.phase_ms END, total_ms=max(total_ms, excluded.total_ms)
+      WHERE excluded.phase_sequence > phase_sequence OR (excluded.phase_sequence = phase_sequence
+        AND session_checkpoints.source != 'suspend' AND (excluded.source = 'suspend'
+          OR (excluded.phase_ms >= phase_ms AND excluded.total_ms >= total_ms)))`)
+      .run(id, sequence, sample.at.toISOString(), source, phaseMs, totalMs);
+    if (result.changes) this.lastSample = sample;
+  }
+
+  private observePhase(active: Session | null, now: number, at: Date, source: CheckpointSource): void {
+    const anchor = this.phaseAnchor;
+    if (!active || anchor?.sessionId !== active.id || anchor.sequence !== active.phaseSequence) return;
+    const boundary = Math.min(now, anchor.timer?.deadline ?? now);
+    const phaseMs = this.measuredPhaseMs(active, boundary);
+    const origin = this.clockOrigin;
+    const measured = active.focusMs + active.breakMs + active.pausedMs + phaseMs;
+    const totalMs = origin?.sessionId === active.id
+      ? Math.max(measured, (origin.recoveredMinimumMs ?? 0) + now - origin.monotonicMs) : measured;
+    this.saveCheckpoint(active.id, active.phaseSequence, { now, at }, source, phaseMs, totalMs);
+  }
+
+  checkpoint(source: "heartbeat" | "quit"): void {
+    if (!this.phaseAnchor || this.sleep) return;
+    if (this.checkContinuity() && source === "heartbeat") return;
+    const expired = this.transaction("write", () => {
+      const { now, at } = this.sample();
+      const active = this.active();
+      const settled = !!this.clockOwner && this.settleBreak(active, now, at);
+      this.observePhase(settled ? this.active() : active, now, at, source);
+      return settled;
+    });
+    if (expired) this.clockOwner?.onPhaseChange();
+  }
+
+  private readCheckpoint(active: Session): Checkpoint | undefined {
+    return this.db.prepare(`SELECT observed_at, phase_ms, total_ms, source FROM session_checkpoints
+      WHERE session_id = ? AND phase_sequence = ?`).get(active.id, active.phaseSequence) as unknown as Checkpoint | undefined;
+  }
+
+  private checkContinuity(): boolean {
+    const last = this.lastSample;
+    if (!this.clockOwner || !last || !this.phaseAnchor || this.sleep) return false;
+    const end = this.sample();
+    const wallMs = end.at.getTime() - last.at.getTime();
+    const monotonicMs = end.now - last.now;
+    if (Math.max(Math.abs(wallMs), monotonicMs) < GAP_MS) return false;
+    const changed = this.transaction("write", () => {
+      const active = this.active();
+      const anchor = this.phaseAnchor;
+      if (!active || active.id !== anchor?.sessionId || active.phaseSequence !== anchor.sequence) return false;
+      const saved = this.readCheckpoint(active);
+      if (!saved || saved.source === "suspend") return false;
+      const duration = wallMs >= 0 && Math.abs(wallMs - monotonicMs) < HEARTBEAT_MS ? wallMs : null;
+      this.recordInterruption(active, saved.phase_ms, saved.total_ms, end, {
+        observation: "heartbeat-gap", lastObservedAt: last.at.toISOString(),
+        observedAgainAt: end.at.toISOString(), unverifiedMs: duration,
+      });
+      return true;
+    });
+    if (changed) this.clockOwner.onPhaseChange();
+    return changed;
+  }
+
+  private saveSuspend(sessionId: string, sequence: number, { now, at }: Observation): void {
+    let active = this.active();
+    if (active?.id !== sessionId || active.phaseSequence !== sequence || this.readCheckpoint(active)?.source === "suspend") return;
+    if (this.settleBreak(active, now, at)) active = this.active();
+    this.observePhase(active, now, at, "suspend");
+  }
+
+  suspend(): void {
+    if (this.sleep) {
+      // Storage may still be unavailable after a wake. Keep the whole unsettled interval unverified.
+      delete this.sleep.woke;
+      return;
+    }
+    if (!this.phaseAnchor) return;
+    this.checkContinuity();
+    const suspended = { now: Math.floor(this.monotonicNow()), at: new Date() };
+    const { sessionId, sequence } = this.phaseAnchor;
+    this.sleep = { sessionId, sequence, suspended };
+    this.transaction("write", () => this.saveSuspend(sessionId, sequence, suspended));
+  }
+
+  wake(): boolean {
+    const sleep = this.sleep;
+    if (!sleep) return this.checkContinuity();
+    const woke = sleep.woke ??= { now: Math.floor(this.monotonicNow()), at: new Date() };
+    const recovered = this.transaction("write", () => {
+      this.saveSuspend(sleep.sessionId, sleep.sequence, sleep.suspended);
+      return this.recoverSleep(sleep.sessionId, woke, "resume", sleep.suspended.at);
+    });
+    this.sleep = null;
+    return recovered;
+  }
+
+  private recoverSleep(id: string, { now, at }: Observation, observation: "resume" | "reopen", expectedStart?: Date): boolean {
+    const active = this.active();
+    if (active?.id !== id) return false;
+    const saved = this.readCheckpoint(active);
+    if (saved?.source !== "suspend" || (expectedStart && saved.observed_at !== expectedStart.toISOString())) return false;
+    const duration = at.getTime() - Date.parse(saved.observed_at);
+    this.recordInterruption(active, saved.phase_ms, this.recoveredTotal(active, saved.total_ms), { now, at }, {
+      suspendedAt: saved.observed_at, observedAgainAt: at.toISOString(), observation, unverifiedMs: duration >= 0 ? duration : null,
+    });
+    return true;
+  }
+
+  private recordInterruption(active: Session, carriedMs: number, minimum: number, { now, at }: Observation,
+                             interruption: SleepInterruption | UnobservedInterruption): void {
+    const id = active.id;
+    const observedSleep = "suspendedAt" in interruption;
+    const lastAt = observedSleep ? interruption.suspendedAt : interruption.lastObservedAt;
+    this.clockOrigin = { sessionId: id, monotonicMs: now, recoveredMinimumMs: minimum };
+    this.phaseAnchor = { sessionId: id, sequence: active.phaseSequence, at: now, carriedMs };
+    const totals = this.phaseTotals(active, now);
+    if (active.phase === "break") {
+      const deadline = Date.parse(active.breakDeadlineAt!);
+      const missed = interruption.unverifiedMs !== null && lastAt !== null && Date.parse(lastAt) < deadline && deadline <= at.getTime();
+      this.appendEvent(`${id}:break-end:${active.phaseSequence}`, id, at, {
+        kind: "break.ended", payload: { ...totals, startSequence: active.phaseSequence,
+          reason: missed ? "missed-during-interruption" : observedSleep ? "interrupted-by-sleep" : "unobserved-interruption",
+          effectiveAt: missed ? active.breakDeadlineAt! : lastAt ?? at.toISOString(), processedAt: interruption.observedAgainAt },
+      }, "paused", null);
+    }
+    const sequence = this.appendEvent(randomUUID(), id, at,
+      { kind: "session.paused", payload: { ...totals, interruption } }, "paused", null);
+    this.phaseAnchor = { sessionId: id, sequence, at: now };
+    this.saveCheckpoint(id, sequence, { now, at }, "transition", 0, minimum);
+  }
+
+  private unverifiedTime(id: string): UnverifiedTime | undefined {
+    const row = this.db.prepare(`SELECT SUM(json_extract(payload, '$.interruption.unverifiedMs')) AS known,
+      count(*) - count(json_extract(payload, '$.interruption.unverifiedMs')) AS unknown, count(*) AS gaps
+      FROM session_events WHERE session_id = ? AND kind = 'session.paused'
+      AND json_type(payload, '$.interruption') = 'object'`).get(id)!;
+    if (row.gaps) return { knownMs: Number(row.known ?? 0), unknownIntervals: Number(row.unknown) };
+  }
+
   snapshot(rawQuery: unknown): Snapshot {
-    const query = textField(rawQuery, "search term", 200, true);
-    return this.transaction("read", () => this.readSnapshot(query));
+    this.checkContinuity();
+    const options = rawQuery && typeof rawQuery === "object" ? rawQuery as Partial<ArchiveQuery> : null;
+    const query = textField(options ? options.search : rawQuery, "search term", 200, true);
+    if (!options) return this.transaction("read", () => this.readSnapshot(query));
+    const { page, pageSize } = options;
+    if (typeof page !== "number" || !Number.isSafeInteger(page) || page < 1 ||
+        typeof pageSize !== "number" || ![10, 20, 50, 100].includes(pageSize)) throw new InputError("Invalid archive page.");
+    const sessionId = options.sessionId == null ? null : uuid(options.sessionId);
+    return this.transaction("read", () => this.readSnapshot(query, { page, pageSize, sessionId }));
   }
 
   note(rawId: unknown): Note {
     const id = uuid(rawId);
     return this.transaction("read", () => {
       const row = this.db.prepare(`
-        SELECT n.id, n.session_id AS sessionId, s.title AS sessionTitle, n.body,
+        SELECT n.id, i.id AS imageId, n.session_id AS sessionId, s.title AS sessionTitle, n.body,
           n.created_at AS createdAt, COALESCE(n.updated_at, n.created_at) AS updatedAt
-        FROM notes n JOIN sessions s ON s.id = n.session_id WHERE n.id = ?
+        FROM notes n JOIN sessions s ON s.id = n.session_id
+        LEFT JOIN note_images i ON i.note_id = n.id WHERE n.id = ?
       `).get(id) as unknown as Omit<Note, "versions"> | undefined;
       if (!row) throw new InputError("This note is unavailable.");
       const history = this.db.prepare(`
@@ -321,34 +584,46 @@ export class Store {
     });
   }
 
-  private readSnapshot(query: string): Snapshot {
+  private readSnapshot(query: string, options?: Omit<ArchiveQuery, "search">): Snapshot {
+    const term = caseFold(query);
+    const conditions = `WHERE ($term = '' OR instr(unicode_lower(n.body), $term) > 0
+      OR instr(unicode_lower(s.title), $term) > 0
+      OR EXISTS (SELECT 1 FROM note_versions v
+        WHERE v.note_id = n.id AND instr(unicode_lower(v.body), $term) > 0))` +
+      (options?.sessionId ? " AND n.session_id = $sessionId" : "");
+    const params: Record<string, string> = { term };
+    if (options?.sessionId) params.sessionId = options.sessionId;
+    let archivePage: Snapshot["archivePage"];
+    let offset = 0;
+    if (options) {
+      const total = Number(this.db.prepare(`SELECT count(*) AS n FROM notes n JOIN sessions s ON s.id = n.session_id
+        ${conditions}`).get(params)!.n);
+      const pages = Math.max(1, Math.ceil(total / options.pageSize));
+      const page = Math.min(options.page, pages);
+      offset = (page - 1) * options.pageSize;
+      const sessions = this.db.prepare("SELECT id, title, started_at AS startedAt FROM sessions ORDER BY rowid DESC")
+        .all() as unknown as { id: string; title: string; startedAt: string }[];
+      archivePage = { total, page, pages, sessions };
+    }
     const rows = this.db.prepare(`
-      SELECT n.id, n.session_id AS sessionId, s.title AS sessionTitle, n.body,
+      SELECT n.id, i.id AS imageId, n.session_id AS sessionId, s.title AS sessionTitle, n.body,
         n.created_at AS createdAt, COALESCE(n.updated_at, n.created_at) AS updatedAt,
-        (? <> '' AND instr(unicode_lower(n.body), unicode_lower(?)) > 0) AS currentMatchesSearch
+        ($term <> '' AND instr(unicode_lower(n.body), $term) > 0) AS currentMatchesSearch
       FROM notes n JOIN sessions s ON s.id = n.session_id
-      WHERE (? <> '' AND (
-        instr(unicode_lower(n.body), unicode_lower(?)) > 0
-        OR instr(unicode_lower(s.title), unicode_lower(?)) > 0
-        OR EXISTS (
-          SELECT 1 FROM note_versions v
-          WHERE v.note_id = n.id
-            AND instr(unicode_lower(v.body), unicode_lower(?)) > 0
-        )
-      )) OR ? = ''
-      ORDER BY n.rowid DESC LIMIT 100
-    `).all(query, query, query, query, query, query, query);
+      LEFT JOIN note_images i ON i.note_id = n.id
+      ${conditions} ORDER BY n.rowid DESC LIMIT ? OFFSET ?
+    `).all(params, options?.pageSize ?? 100, offset);
     const noteRows = rows as unknown as (Omit<Note, "versions"> & { currentMatchesSearch: number })[];
     const notes: Note[] = [];
     if (noteRows.length) {
       const placeholders = noteRows.map(() => "?").join(", ");
       const history = this.db.prepare(`
         SELECT note_id AS noteId, body, saved_at AS savedAt,
-          (? <> '' AND instr(unicode_lower(body), unicode_lower(?)) > 0) AS matched
+          ($term <> '' AND instr(unicode_lower(body), $term) > 0) AS matched
         FROM note_versions
         WHERE note_id IN (${placeholders})
         ORDER BY id DESC
-      `).all(query, query, ...noteRows.map(note => note.id)) as unknown as
+      `).all({ term }, ...noteRows.map(note => note.id)) as unknown as
         (NoteVersion & { noteId: string; matched: number })[];
       const byNote = new Map<string, NoteVersion[]>();
       for (const version of history) {
@@ -365,15 +640,18 @@ export class Store {
       }
     }
     const active = this.active();
-    const now = Math.floor(this.monotonicNow());
+    const now = this.sleep?.suspended.now ?? Math.floor(this.monotonicNow());
     const deadline = this.breakDeadline(active, now);
     const origin = this.clockOrigin;
+    const unverified = active ? this.unverifiedTime(active.id) : undefined;
     const clock = active && origin?.sessionId === active.id ? {
       ...this.phaseTotals(active, Math.min(now, deadline ?? now)),
-      totalMs: (origin.recoveredMinimumMs ?? 0) + now - origin.monotonicMs,
+      totalMs: (origin.recoveredMinimumMs ?? 0) + now - origin.monotonicMs + (unverified?.knownMs ?? 0),
+      ...(unverified && { unverified }),
+      ...(this.sleep && { frozen: true }),
       partial: origin.recoveredMinimumMs !== undefined,
     } : null;
-    return { active, clock, breakRemainingMs: deadline === null ? null : Math.max(0, deadline - now), notes };
+    return { active, clock, breakRemainingMs: deadline === null ? null : Math.max(0, deadline - now), notes, archivePage };
   }
 
   start(rawTitle: unknown): void {
@@ -387,6 +665,7 @@ export class Store {
         .run(sessionId, title, at.toISOString());
       this.appendEvent(sessionId + ":start", sessionId, at,
         { kind: "session.started", payload: { title } }, "focus", 0);
+      this.saveCheckpoint(sessionId, 1, { now: monotonicMs, at }, "transition", 0, 0);
       return { sessionId, monotonicMs };
     });
     this.clockOrigin = origin;
@@ -407,7 +686,7 @@ export class Store {
       }
       const sequence = this.appendEvent(randomUUID(), id, at, {
         kind: phase === "paused" ? "session.paused" : "session.resumed",
-        payload: this.phaseTotals(active, now),
+        payload: this.phaseTotals(active, now, true),
       }, phase, this.elapsed(id, now));
       this.phaseAnchor = { sessionId: id, sequence, at: now };
     });
@@ -426,7 +705,7 @@ export class Store {
       const deadline = new Date(at.getTime() + durationMs);
       if (!Number.isFinite(deadline.getTime())) throw new InputError("This break duration is too long.");
       const sequence = this.appendEvent(randomUUID(), sessionId, at, {
-        kind: "break.started", payload: { ...this.phaseTotals(active, now), durationMs, deadlineAt: deadline.toISOString() },
+        kind: "break.started", payload: { ...this.phaseTotals(active, now, true), durationMs, deadlineAt: deadline.toISOString() },
       }, "break", this.elapsed(sessionId, now));
       this.phaseAnchor = { sessionId, sequence, at: now, timer: { deadline: now + durationMs, overdueOnOpen: false } };
     });
@@ -436,34 +715,45 @@ export class Store {
     const id = uuid(rawId);
     this.writeTimed((active, now, at) => {
       if (active?.id !== id) throw new InputError("That session is already closed or unavailable.");
-      const totals = active.phase === "break" ? this.endBreak(active, "finish", now, at) : this.phaseTotals(active, now);
+      const totals = active.phase === "break" ? this.endBreak(active, "finish", now, at) : this.phaseTotals(active, now, true);
       this.db.prepare(
         "UPDATE sessions SET finished_at = ? WHERE id = ? AND finished_at IS NULL"
       ).run(at.toISOString(), id);
-      this.appendEvent(id + ":finish", id, at, { kind: "session.finished", payload: totals },
+      const unverified = this.unverifiedTime(id);
+      this.appendEvent(id + ":finish", id, at, { kind: "session.finished", payload: { ...totals, ...(unverified && { unverified }) } },
         "finished", this.elapsed(id, now));
+      this.db.prepare("DELETE FROM session_checkpoints WHERE session_id = ?").run(id);
     });
     this.clockOrigin = null;
     this.phaseAnchor = null;
   }
 
-  addNote(raw: unknown): void {
+  noteImage(id: string, thumbnail: boolean): { mime: string; bytes: Uint8Array } | undefined {
+    const row = this.db.prepare(thumbnail
+      ? "SELECT 'image/png' AS mime, thumbnail AS bytes FROM note_images WHERE id = ?"
+      : "SELECT mime, bytes FROM note_images WHERE id = ?").get(uuid(id));
+    if (row) return { mime: row.mime as string, bytes: row.bytes as Uint8Array };
+  }
+
+  addNote(raw: unknown, prepared?: PreparedImage): void {
     if (!raw || typeof raw !== "object") throw new InputError("Enter a note first.");
     const fields = raw as Record<string, unknown>;
     const id = uuid(fields.id);
     const sessionId = uuid(fields.sessionId);
-    const body = textField(fields.body, "note", 16000);
+    const imageId = fields.imageId === undefined ? undefined : uuid(fields.imageId);
+    const body = textField(fields.body, "note", 16000, imageId !== undefined);
     this.writeTimed((active, now, at) => {
       const original = this.db.prepare(`
-        SELECT n.session_id,
+        SELECT n.session_id, i.id AS imageId,
           COALESCE(
             (SELECT v.body FROM note_versions v WHERE v.note_id = n.id ORDER BY v.id LIMIT 1),
             n.body
           ) AS body
-        FROM notes n WHERE n.id = ?
+        FROM notes n LEFT JOIN note_images i ON i.note_id = n.id WHERE n.id = ?
       `).get(id);
       if (original) {
-        if (original.session_id === sessionId && original.body === body) return;
+        if (original.session_id === sessionId &&
+            original.body === body && original.imageId === (imageId ?? null)) return;
         throw new InputError("This note ID already belongs to a different entry.");
       }
       const result = this.db.prepare(`
@@ -471,8 +761,14 @@ export class Store {
         SELECT ?, id, ?, ? FROM sessions WHERE id = ? AND finished_at IS NULL
       `).run(id, body, at.toISOString(), sessionId);
       if (!result.changes) throw new InputError("This session has finished. Your text is still in the editor.");
+      if (imageId) {
+        if (prepared?.id !== imageId) throw new InputError("Attach the image again before saving.");
+        this.db.prepare(`INSERT INTO note_images(id,note_id,mime,width,height,sha256,bytes,thumbnail)
+          VALUES (?,?,?,?,?,?,?,?)`).run(imageId, id, prepared.mime, prepared.width, prepared.height,
+            prepared.sha256, prepared.bytes, prepared.thumbnail);
+      }
       const elapsedMs = this.elapsed(sessionId, now);
-      this.appendEvent(id, sessionId, at, { kind: "note.added", payload: { noteId: id, body } },
+      this.appendEvent(id, sessionId, at, { kind: "note.added", payload: { noteId: id, body, imageId } },
         active!.phase, elapsedMs);
     });
   }
@@ -481,15 +777,15 @@ export class Store {
     if (!raw || typeof raw !== "object") throw new InputError("Enter a note first.");
     const fields = raw as Record<string, unknown>;
     const id = uuid(fields.id);
-    const body = textField(fields.body, "note", 16000);
     const expectedUpdatedAt = textField(fields.expectedUpdatedAt, "note version", 40);
 
     this.writeTimed((active, now, at) => {
       const existing = this.db.prepare(`
-        SELECT n.body, n.created_at, n.updated_at, n.session_id, s.finished_at
-        FROM notes n JOIN sessions s ON s.id = n.session_id WHERE n.id = ?
+        SELECT n.body, n.created_at, n.updated_at, n.session_id, s.finished_at, i.id AS imageId
+        FROM notes n JOIN sessions s ON s.id = n.session_id LEFT JOIN note_images i ON i.note_id = n.id WHERE n.id = ?
       `).get(id);
       if (!existing) throw new InputError("This note is unavailable.");
+      const body = textField(fields.body, "note", 16000, existing.imageId !== null);
       const currentVersion = existing.updated_at ?? existing.created_at;
       if (existing.body === body) return;
       if (currentVersion !== expectedUpdatedAt) {

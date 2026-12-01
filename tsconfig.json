@@ -3,6 +3,7 @@
     "target": "ES2022",
     "module": "commonjs",
     "moduleResolution": "node",
+    "esModuleInterop": true,
     "moduleDetection": "legacy",
     "rootDir": "src",
     "outDir": "dist",

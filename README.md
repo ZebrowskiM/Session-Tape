@@ -2,7 +2,7 @@
 
 Session Tape is a local-first desktop notebook for documenting the human decisions behind AI-assisted code, research, and document review. Write down what was suggested, what you checked, and what you decided so someone else can follow your reasoning later.
 
-**Available now:** focus, pause and timed breaks in both windows, named sessions, timestamped notes from the archive or compact panel, searchable notes, and timestamped version history. Both windows use the same local SQLite database. Timeline replay, linked corrections, and export verification are planned.
+The archive and quick-note panel share a local SQLite database. Both can save timestamped notes with an image. The mini player shows the current session, and the archive supports search, session filters, pagination, and note version history. Timeline replay, linked corrections, and export verification are planned.
 
 ## Run locally
 
@@ -26,11 +26,27 @@ Use **Pause** or **Resume focus** in either window. During focus, choose 5, 10, 
 
 Both windows show live **Focus**, **Break**, **Paused**, and **Total elapsed** clocks. Total elapsed advances across all phases. During a break, **Break** counts time spent on breaks so far, while the countdown shows time left on the current break.
 
-Notes and edits carry the phase in which you saved them. Each phase change checkpoints measured focus, break and pause time. A break end records its reason, its effective time and the time the app processed it. Reopening before the deadline restores the remaining countdown. Reopening after the deadline records the overdue break and leaves the session paused until you resume. Time while the app was closed is excluded from the measured totals.
+Notes and edits carry the phase in which you saved them. Each phase change checkpoints measured focus, break and pause time. A break end records its reason, its effective time and the time the app processed it. After an orderly quit, reopening before the deadline restores the remaining countdown. Reopening after that deadline records the overdue break and leaves the session paused until you resume. Time while the app was closed is excluded from the measured totals.
 
-After reopening, the clocks show measured minimums. Total elapsed includes the saved phase times and any additional time the last timestamped event measured beyond its phase checkpoint. A dash means the archive has no measurement for that phase.
+While a session is open, the app saves one clock checkpoint every 15 seconds, when you save a note or change phase, when the OS signals sleep, and when you quit normally. These updates share a single database row and do not add entries to the timeline. Finishing the session saves its final totals and removes the checkpoint.
 
-Draft text stays in the editing window until saved. Closing the window discards that unsaved text. The archive shows the newest 100 matching notes. Search uses literal substrings and SQLite’s built-in case folding. The compact panel requests always-on-top on Windows, macOS and Linux X11. The archive contains the same editor on Wayland.
+After reopening, the focus, break, and pause clocks show measured minimums. They retain the last saved measurement for the active phase. A later timestamped note can raise the total elapsed minimum. After an unexpected exit, the session reopens paused. The log records the interval from the last saved observation to reopening as unverified. Older archives without a trustworthy observation show an unknown duration. A dash means the archive has no measurement for that phase.
+
+When the OS signals sleep, Session Tape freezes the clocks. On wake, or on the first launch after that sleep if the app exited, the session returns **paused**. Select **Resume** to start counting focus again. **Unverified** shows the gap between the two UTC observations. Total elapsed includes known gaps. If the clock went backwards, the gap is shown as **Unknown** and its duration is left out of the total. A forward clock adjustment during sleep can affect the displayed estimate. If a break deadline fell within the gap, the event log records its scheduled time and the later time it was processed.
+
+If the app is running and goes 30 seconds (two heartbeat periods) without a clock observation, it pauses at the next check. The archive records the entire gap as unverified. A delayed timer, note save, or break deadline can trigger this check. For these live gaps, the app estimates duration from UTC when the system and monotonic clocks agree within one heartbeat. Clock disagreement or rollback leaves the duration unknown. Resume focus when you return.
+
+### Save a screenshot with a note
+
+On Windows, press **Win + Shift + S**, mark up the capture in Snipping Tool, and copy the finished image. Paste into the note field with **Ctrl+V**. On macOS, **Control + Shift + Command + 4** copies a selection for **Cmd+V**. On Linux, copy a selection using the desktop screenshot tool. You can also use **Attach image** to choose a saved PNG or JPEG.
+
+Each note can hold one image up to 20 MiB and 32 megapixels. Check the preview, add an optional caption, then select **Save note**. The note gets its timestamp when you save. Select the thumbnail in the archive to inspect the full-size image. Unsaved text and images stay in their editing window until you save or close it.
+
+### Find notes and pop out the session
+
+The archive starts at **10 notes per page**, newest first. **Session** restricts results to one recording and works together with the search box. Set **Notes per page** to 10, 20, 50, or 100. Previous and Next appear when the matching notes fill more than one page. Search includes session titles, current note text and captions, and their earlier versions. Expand **Version history** to see which wording matched. **Restore this version** opens that text for review. Saving adds a new edit and keeps the intervening versions and any attached image.
+
+Choose **Mini player** to keep the session clocks and pause/resume control in a separate window while the archive is minimized. **Expand panel** brings back the note editor and its draft. The panel requests always-on-top on Windows, macOS, and Linux X11. On Wayland it remains a separate movable window.
 
 ## Example: fictional CSV handoff
 
@@ -66,7 +82,7 @@ For a `break.ended` event, `elapsedMs` locates the effective boundary on the ses
 
 ### Recover an archive after an upgrade failure
 
-Before changing an existing archive, Session Tape saves a verified copy beside the live database. The filename includes the source schema version, from `session-tape.sqlite.before-v1-upgrade.sqlite` through `session-tape.sqlite.before-v5-upgrade.sqlite`. The copy includes committed changes in SQLite’s write-ahead log. The app holds the SQLite write lock during copying, verification, and migration so another writer cannot change the archive between those steps. Large archives can take longer to open.
+Before changing an existing archive, Session Tape saves a verified copy beside the live database. The filename includes the source schema version, from `session-tape.sqlite.before-v1-upgrade.sqlite` through `session-tape.sqlite.before-v8-upgrade.sqlite`. The copy includes committed changes in SQLite’s write-ahead log. The app holds the SQLite write lock during copying, verification, and migration so another writer cannot change the archive between those steps. Large archives can take longer to open.
 
 After a successful upgrade the app shows the recovery file’s path. The file contains your unencrypted notes and edit history. Keep it until you have checked the upgraded archive, then delete it if you no longer need it. Each upgrade retry replaces the copy for that source version only after verifying the new copy.
 
