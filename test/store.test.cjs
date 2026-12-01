@@ -94,6 +94,148 @@ test("editing a saved note preserves timestamped versions and rejects stale edit
   } finally { db.close(); }
 });
 
+test("historical search matches one card and restores the original wording", t => {
+  const path = temporaryProfile(t);
+  let db = new Store(path);
+  db.start("CSV review");
+  const sessionId = db.snapshot("").active.id;
+  const note = { id: randomUUID(), sessionId, body: "amber source" };
+  db.addNote(note);
+  db.editNote({
+    id: note.id,
+    body: "amber verified",
+    expectedUpdatedAt: db.snapshot("").notes[0].updatedAt,
+  });
+  db.editNote({
+    id: note.id,
+    body: "green final",
+    expectedUpdatedAt: db.snapshot("").notes[0].updatedAt,
+  });
+  db.finish(sessionId);
+
+  db.start("CSV review");
+  const outside = { id: randomUUID(), sessionId: db.snapshot("").active.id, body: "amber outside" };
+  db.addNote(outside);
+  db.finish(outside.sessionId);
+  db.close();
+
+  db = new Store(path);
+  try {
+    const hits = db.snapshot("amber").notes;
+    assert.equal(hits.filter(hit => hit.id === note.id).length, 1);
+    assert.equal(hits.filter(hit => hit.id === outside.id).length, 1);
+    assert.equal(hits.find(hit => hit.id === note.id).body, "green final");
+    assert.deepEqual(
+      hits.find(hit => hit.id === note.id).versions.filter(version => version.matchesSearch).map(version => version.body),
+      ["amber verified", "amber source"],
+    );
+
+    db.editNote({
+      id: note.id,
+      body: "amber source",
+      expectedUpdatedAt: db.snapshot("").notes.find(candidate => candidate.id === note.id).updatedAt,
+    });
+    const restored = db.snapshot("").notes.find(candidate => candidate.id === note.id);
+    assert.equal(restored.id, note.id);
+    assert.deepEqual(restored.versions.map(version => version.body),
+      ["amber source", "green final", "amber verified", "amber source"]);
+    db.close();
+
+    db = new Store(path);
+    assert.equal(db.snapshot("").notes.find(candidate => candidate.id === note.id).body, "amber source");
+    db.addNote(note);
+    assert.equal(db.snapshot("").notes.filter(candidate => candidate.id === note.id).length, 1);
+  } finally { db.close(); }
+});
+
+test("historical search case-folds accented text consistently with version badges", t => {
+  const db = new Store(temporaryProfile(t));
+  try {
+    db.start("Accent search");
+    const note = { id: randomUUID(), sessionId: db.snapshot("").active.id, body: "\u017b\u00d3\u0141\u0106 original" };
+    db.addNote(note);
+    db.editNote({
+      id: note.id,
+      body: "current wording",
+      expectedUpdatedAt: db.snapshot("").notes[0].updatedAt,
+    });
+
+    for (const query of ["\u017b\u00d3\u0141\u0106", "\u017c\u00f3\u0142\u0107"]) {
+      const hit = db.snapshot(query).notes.find(candidate => candidate.id === note.id);
+      assert.ok(hit);
+      assert.equal(hit.versions[0].matchesSearch, undefined);
+      assert.equal(hit.versions[1].matchesSearch, true);
+    }
+  } finally { db.close(); }
+});
+
+test("case-insensitive substring search matches Greek sigma in current and historical text", t => {
+  const db = new Store(temporaryProfile(t));
+  try {
+    db.start("Sigma search");
+    const sessionId = db.snapshot("").active.id;
+    const historical = { id: randomUUID(), sessionId, body: "\u039f\u03a3\u039b\u039f historical" };
+    db.addNote(historical);
+    db.editNote({
+      id: historical.id,
+      body: "green final",
+      expectedUpdatedAt: db.snapshot("").notes[0].updatedAt,
+    });
+    const current = { id: randomUUID(), sessionId, body: "\u039f\u03a3\u039b\u039f current" };
+    db.addNote(current);
+
+    for (const query of ["\u039f\u03a3", "\u03bf\u03c2"]) {
+      const hits = new Map(db.snapshot(query).notes.map(note => [note.id, note]));
+      assert.ok(hits.has(historical.id));
+      assert.ok(hits.has(current.id));
+      assert.equal(hits.get(historical.id).versions[1].matchesSearch, true);
+      assert.equal(hits.get(current.id).versions[0].matchesSearch, true);
+    }
+  } finally { db.close(); }
+});
+
+test("session-title matches do not label unrelated note versions", t => {
+  const db = new Store(temporaryProfile(t));
+  try {
+    db.start("Quartz session");
+    const note = { id: randomUUID(), sessionId: db.snapshot("").active.id, body: "blue draft" };
+    db.addNote(note);
+    db.editNote({
+      id: note.id,
+      body: "green final",
+      expectedUpdatedAt: db.snapshot("").notes[0].updatedAt,
+    });
+
+    const hit = db.snapshot("Quartz").notes.find(candidate => candidate.id === note.id);
+    assert.ok(hit);
+    assert.deepEqual(hit.versions.map(version => version.matchesSearch), [undefined, undefined]);
+  } finally { db.close(); }
+});
+
+test("note lookup by ID retrieves the latest version outside the capped search results", t => {
+  const db = new Store(temporaryProfile(t));
+  try {
+    db.start("Conflict recovery");
+    const sessionId = db.snapshot("").active.id;
+    const note = { id: randomUUID(), sessionId, body: "peer original" };
+    db.addNote(note);
+    db.editNote({
+      id: note.id,
+      body: "peer review",
+      expectedUpdatedAt: db.snapshot("").notes[0].updatedAt,
+    });
+    for (let index = 0; index < 100; index++) {
+      db.addNote({ id: randomUUID(), sessionId, body: `peer filler ${index}` });
+    }
+
+    assert.equal(db.snapshot("peer").notes.length, 100);
+    assert.equal(db.snapshot("peer").notes.some(candidate => candidate.id === note.id), false);
+    const latest = db.note(note.id);
+    assert.equal(latest.body, "peer review");
+    assert.deepEqual(latest.versions.map(version => version.body), ["peer review", "peer original"]);
+  } finally { db.close(); }
+});
+
 test("a failed second migration rolls back the entire upgrade and can be retried", t => {
   const path = temporaryProfile(t);
   const seed = new DatabaseSync(path);
