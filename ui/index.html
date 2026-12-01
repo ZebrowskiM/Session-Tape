@@ -49,6 +49,8 @@
       <form id="note-form" hidden>
         <label for="note">Quick note</label>
         <textarea id="note" maxlength="16000" rows="3" placeholder="What did you try or decide?" required></textarea>
+        <div><small id="draft-status" role="status"></small>
+          <button type="button" class="quiet" id="draft-action" hidden></button></div>
         <div class="attach-controls">
           <button type="button" class="quiet" id="choose-image">Attach image</button>
           <input type="file" id="image-file" accept="image/png,image/jpeg" hidden>

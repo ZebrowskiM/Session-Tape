@@ -73,6 +73,7 @@ export interface NoteVersion {
 
 export interface Snapshot {
   active: Session | null;
+  draft: NoteDraft | null;
   clock: SessionClock | null;
   breakRemainingMs: number | null;
   notes: Note[];
@@ -174,5 +175,6 @@ export interface SessionTape {
   hidePanel(): Promise<Reply<void>>;
   isMini(): Promise<Reply<boolean>>;
   onMiniChange(listener: (mini: boolean) => void): () => void;
+  onDraftChange(listener: (draft: NoteDraft) => void): () => void;
   onChange(listener: (phaseOnly: boolean) => void): () => void;
 }

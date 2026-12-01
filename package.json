@@ -14,7 +14,7 @@
     "build": "tsc -p tsconfig.json",
     "start": "npm run build && electron .",
     "test": "npm run build && node --test test/*.test.cjs",
-    "test:panel": "npm run build && node --test test/desktop/panel-focus.test.cjs",
+    "test:panel": "npm run build && node --test --test-concurrency=1 test/desktop/*.test.cjs",
     "package": "npm run build && electron-forge package",
     "make": "npm run build && electron-forge make"
   },

@@ -630,7 +630,8 @@ export class Store {
       ...(this.sleep && { frozen: true }),
       partial: origin.recoveredMinimumMs !== undefined,
     } : null;
-    return { active, clock, breakRemainingMs: deadline === null ? null : Math.max(0, deadline - now), notes, archivePage };
+    const draft = active ? this.readDraft(active.id) : null;
+    return { active, draft, clock, breakRemainingMs: deadline === null ? null : Math.max(0, deadline - now), notes, archivePage };
   }
 
   start(rawTitle: unknown): void {

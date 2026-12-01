@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from "electron";
-import type { SessionTape } from "./contracts";
+import type { NoteDraft, SessionTape } from "./contracts";
 
 const bridge: SessionTape = {
   prepareImage: (sessionId, bytes) => ipcRenderer.invoke("image:prepare", { sessionId, bytes }),
@@ -21,6 +21,11 @@ const bridge: SessionTape = {
     const notify = (_event: Electron.IpcRendererEvent, mini: boolean) => listener(mini);
     ipcRenderer.on("window:mini-changed", notify);
     return () => ipcRenderer.removeListener("window:mini-changed", notify);
+  },
+  onDraftChange: listener => {
+    const notify = (_event: Electron.IpcRendererEvent, draft: NoteDraft) => listener(draft);
+    ipcRenderer.on("draft:changed", notify);
+    return () => ipcRenderer.removeListener("draft:changed", notify);
   },
   onChange: listener => {
     const notify = (_event: Electron.IpcRendererEvent, phaseOnly: boolean) => listener(phaseOnly);

@@ -48,6 +48,8 @@ The archive starts at **10 notes per page**, newest first. **Session** restricts
 
 Choose **Mini player** to keep the session clocks and pause/resume control in a separate window while the archive is minimized. **Expand panel** brings back the note editor and its draft. The panel requests always-on-top on Windows, macOS, and Linux X11. On Wayland it remains a separate movable window.
 
+The archive and panel share one text draft per active session. Text saves after you pause typing for half a second, and leaving the editor flushes pending changes. **Draft text saved** means you can reopen the app and continue typing. Images stay in the window where you attached them until you save the note. If both editors change the same draft, copy any local text you want to keep before choosing **Load saved text**.
+
 Choose **Hide** in the panel or mini player to put it away. The session keeps running and the window retains unsaved text and images. Choose **Show panel** from the Session Tape system tray or macOS menu bar icon to return to the same window and mode. You can also use **Open panel** in the archive to return directly to the editor. On desktops without a visible tray icon, launching Session Tape again brings the archive forward.
 
 The editor and mini player each remember their own size between launches. On Windows, macOS, and X11, both reopen at the last panel position. If you disconnect a monitor or change its scaling, the panel fits the available desktop, including the next time you open it. Expanding the mini player near a screen edge keeps the editor on the same display. On Wayland, the compositor controls window placement.
@@ -64,7 +66,7 @@ A readable sample of the longer handoff story — original snip caption, decisio
 | --- | --- |
 | `npm run build` | Type-check and compile the TypeScript into `dist/`. |
 | `npm test` | Build and run the SQLite persistence, validation and retry tests in temporary profiles. |
-| `npm run test:panel` | Open Electron and check typing and shortcut save through a one-minute break. Requires a graphical desktop. |
+| `npm run test:panel` | Open Electron and check draft autosave, two-window conflicts, restart recovery and shortcut save through a one-minute break. Requires a graphical desktop. |
 | `npm run package` | Produce a runnable application directory for the current platform under `out/`. |
 | `npm run make` | Produce a host-platform application ZIP under `out/make/`. |
 
@@ -81,7 +83,7 @@ The main process owns both windows and the database. It uses `node:sqlite` suppl
 
 User data lives in `session-tape.sqlite` inside Electron’s per-user application-data folder for **Session Tape**. The app stores timestamps in UTC and displays them in the local time zone. Local storage relies on the device for at-rest protection.
 
-Archive format 10 adds one shared text draft per active session. Both windows can call `readDraft(sessionId)` and pass its revision to `saveDraft({ sessionId, expectedRevision, body })`. Passing `draftRevision` to `addNote` clears that revision in the same transaction that saves the note. Drafts stay out of search and the session event log. The editor’s automatic save and recovery controls are tracked in [issue #5](https://github.com/ZebrowskiM/Session-Tape/issues/5).
+Archive format 10 adds one shared text draft per active session. Both windows can call `readDraft(sessionId)` and pass its revision to `saveDraft({ sessionId, expectedRevision, body })`. Passing `draftRevision` to `addNote` clears that revision in the same transaction that saves the note. Drafts stay out of search and the session event log.
 
 Read a session’s history with `sessionEvents({ sessionId, afterSequence })`. A successful reply’s value contains up to 100 `events` and a `nextSequence` cursor. Pass that cursor as `afterSequence` to continue. A null cursor means the read reached the end. Reconstructed history preserves each note’s revision order and original timestamps. Older archives cannot always establish which side of session finish an edit occurred on.
 
