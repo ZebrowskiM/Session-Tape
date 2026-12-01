@@ -101,7 +101,7 @@ test("v6 notes migrate intact and the verified v6 copy stays readable", t => {
   db.addNote(note);
   db.close();
   const old = new DatabaseSync(path);
-  old.exec("DROP INDEX session_sleep_gaps; DROP TABLE session_checkpoints; DROP TABLE note_images; PRAGMA user_version=6");
+  old.exec("DROP TABLE note_drafts; DROP INDEX session_sleep_gaps; DROP TABLE session_checkpoints; DROP TABLE note_images; PRAGMA user_version=6");
   old.close();
   db = new Store(path);
   try {

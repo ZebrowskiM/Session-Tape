@@ -81,6 +81,8 @@ The main process owns both windows and the database. It uses `node:sqlite` suppl
 
 User data lives in `session-tape.sqlite` inside Electron’s per-user application-data folder for **Session Tape**. The app stores timestamps in UTC and displays them in the local time zone. Local storage relies on the device for at-rest protection.
 
+Archive format 10 adds one shared text draft per active session. Both windows can call `readDraft(sessionId)` and pass its revision to `saveDraft({ sessionId, expectedRevision, body })`. Passing `draftRevision` to `addNote` clears that revision in the same transaction that saves the note. Drafts stay out of search and the session event log. The editor’s automatic save and recovery controls are tracked in [issue #5](https://github.com/ZebrowskiM/Session-Tape/issues/5).
+
 Read a session’s history with `sessionEvents({ sessionId, afterSequence })`. A successful reply’s value contains up to 100 `events` and a `nextSequence` cursor. Pass that cursor as `afterSequence` to continue. A null cursor means the read reached the end. Reconstructed history preserves each note’s revision order and original timestamps. Older archives cannot always establish which side of session finish an edit occurred on.
 
 Recorded events use the process monotonic clock for `elapsedMs`. Whether that clock advances during system sleep depends on the OS. Use the per-session sequence for replay. An unknown elapsed time is stored as null.
@@ -89,7 +91,7 @@ For a `break.ended` event, `elapsedMs` locates the effective boundary on the ses
 
 ### Recover an archive after an upgrade failure
 
-Before changing an existing archive, Session Tape saves a verified copy beside the live database. The filename includes the source schema version, from `session-tape.sqlite.before-v1-upgrade.sqlite` through `session-tape.sqlite.before-v8-upgrade.sqlite`. The copy includes committed changes in SQLite’s write-ahead log. The app holds the SQLite write lock during copying, verification, and migration so another writer cannot change the archive between those steps. Large archives can take longer to open.
+Before changing an existing archive, Session Tape saves a verified copy beside the live database. The filename includes the source schema version, from `session-tape.sqlite.before-v1-upgrade.sqlite` through `session-tape.sqlite.before-v9-upgrade.sqlite`. The copy includes committed changes in SQLite’s write-ahead log. The app holds the SQLite write lock during copying, verification, and migration so another writer cannot change the archive between those steps. Large archives can take longer to open.
 
 After a successful upgrade the app shows the recovery file’s path. The file contains your unencrypted notes and edit history. Keep it until you have checked the upgraded archive, then delete it if you no longer need it. Each upgrade retry replaces the copy for that source version only after verifying the new copy.
 

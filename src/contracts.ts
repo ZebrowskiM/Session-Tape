@@ -133,6 +133,19 @@ export interface NoteInput {
   sessionId: string;
   body: string;
   imageId?: string;
+  draftRevision?: number;
+}
+
+export interface NoteDraft {
+  sessionId: string;
+  revision: number;
+  body: string;
+}
+
+export interface DraftInput {
+  sessionId: string;
+  expectedRevision: number;
+  body: string;
 }
 
 export interface NoteEditInput {
@@ -154,6 +167,8 @@ export interface SessionTape {
   startBreak(input: BreakRequest): Promise<Reply<void>>;
   finish(sessionId: string): Promise<Reply<void>>;
   addNote(note: NoteInput): Promise<Reply<void>>;
+  readDraft(sessionId: string): Promise<Reply<NoteDraft>>;
+  saveDraft(input: DraftInput): Promise<Reply<NoteDraft>>;
   editNote(note: NoteEditInput): Promise<Reply<void>>;
   show(view: View | "mini"): Promise<Reply<void>>;
   hidePanel(): Promise<Reply<void>>;

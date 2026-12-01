@@ -1,13 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import type { ArchiveQuery, BreakEndReason, BreakRequest, Note, NoteVersion, PhaseChange, PhaseTarget, PhaseTotals, Session, SessionEvent, SessionEventData, SessionEventPage, Snapshot, SleepInterruption, UnobservedInterruption, UnverifiedTime } from "./contracts";
+import type { ArchiveQuery, BreakEndReason, BreakRequest, DraftInput, Note, NoteDraft, NoteVersion, PhaseChange, PhaseTarget, PhaseTotals, Session, SessionEvent, SessionEventData, SessionEventPage, Snapshot, SleepInterruption, UnobservedInterruption, UnverifiedTime } from "./contracts";
 import { saveMigrationSnapshot } from "./migration-snapshot";
 import { migrateSessionEvents, phaseEventKinds } from "./session-events";
 import type { PreparedImage } from "./note-image";
 import { InputError } from "./input-error";
 export { InputError } from "./input-error";
 
-const CURRENT_SCHEMA_VERSION = 9;
+const CURRENT_SCHEMA_VERSION = 10;
 const EVENT_PAGE_SIZE = 100;
 export const HEARTBEAT_MS = 15_000;
 const GAP_MS = 2 * HEARTBEAT_MS;
@@ -45,6 +45,13 @@ function textField(raw: unknown, name: string, maxLength: number, allowEmpty = f
 function uuid(raw: unknown): string {
   if (typeof raw !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(raw)) {
     throw new InputError("This entry has an invalid ID. Reopen the window and try again.");
+  }
+  return raw;
+}
+
+function draftRevision(raw: unknown): number {
+  if (typeof raw !== "number" || !Number.isSafeInteger(raw) || raw < 0 || raw >= Number.MAX_SAFE_INTEGER) {
+    throw new InputError("Invalid draft revision.");
   }
   return raw;
 }
@@ -212,6 +219,15 @@ export class Store {
         this.db.exec(`CREATE INDEX session_sleep_gaps ON session_events(session_id)
           WHERE kind = 'session.paused' AND json_type(payload, '$.interruption') = 'object'`);
         this.db.exec("PRAGMA user_version = 9");
+        version = 9;
+      }
+      if (version === 9) {
+        this.db.exec(`CREATE TABLE note_drafts (
+          session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+          revision INTEGER NOT NULL CHECK(revision > 0),
+          body TEXT NOT NULL
+        ) STRICT;`);
+        this.db.exec("PRAGMA user_version = 10");
       } else if (version !== CURRENT_SCHEMA_VERSION) {
         throw new Error("This database was created by a different version of Session Tape.");
       }
@@ -678,6 +694,7 @@ export class Store {
     const id = uuid(rawId);
     this.writeTimed((active, now, at) => {
       if (active?.id !== id) throw new InputError("That session is already closed or unavailable.");
+      if (this.readDraft(id).body !== "") throw new InputError("Save or clear the draft before finishing this session.");
       const totals = active.phase === "break" ? this.endBreak(active, "finish", now, at) : this.phaseTotals(active, now, true);
       this.db.prepare(
         "UPDATE sessions SET finished_at = ? WHERE id = ? AND finished_at IS NULL"
@@ -686,6 +703,7 @@ export class Store {
       this.appendEvent(id + ":finish", id, at, { kind: "session.finished", payload: { ...totals, ...(unverified && { unverified }) } },
         "finished", this.elapsed(id, now));
       this.db.prepare("DELETE FROM session_checkpoints WHERE session_id = ?").run(id);
+      this.db.prepare("DELETE FROM note_drafts WHERE session_id = ?").run(id);
     });
     this.clockOrigin = null;
     this.phaseAnchor = null;
@@ -698,12 +716,46 @@ export class Store {
     if (row) return { mime: row.mime as string, bytes: row.bytes as Uint8Array };
   }
 
+  readDraft(rawId: unknown): NoteDraft {
+    const sessionId = uuid(rawId);
+    const row = this.db.prepare(`
+      SELECT COALESCE(d.revision, 0) AS revision, COALESCE(d.body, '') AS body
+      FROM sessions s LEFT JOIN note_drafts d ON d.session_id = s.id
+      WHERE s.id = ? AND s.finished_at IS NULL
+    `).get(sessionId);
+    if (!row) throw new InputError("That session is already closed or unavailable.");
+    return { sessionId, revision: row.revision as number, body: row.body as string };
+  }
+
+  // Called under the write lock. Keep a revision even for cleared or submitted
+  // text so an outstanding save from the other window cannot revive it.
+  private replaceDraft(current: NoteDraft, expected: number, body: string): NoteDraft {
+    if (current.revision !== expected) throw new InputError("The draft changed. Reload it before saving.");
+    const revision = expected + 1;
+    this.db.prepare(`INSERT INTO note_drafts(session_id, revision, body) VALUES (?, ?, ?)
+      ON CONFLICT(session_id) DO UPDATE SET revision = excluded.revision, body = excluded.body`)
+      .run(current.sessionId, revision, body);
+    return { sessionId: current.sessionId, revision, body };
+  }
+
+  saveDraft(raw: unknown): NoteDraft {
+    const { sessionId, expectedRevision, body } = (raw ?? {}) as Partial<DraftInput>;
+    const expected = draftRevision(expectedRevision);
+    if (typeof body !== "string" || body.length > 16000) throw new InputError("Enter a draft of up to 16000 characters.");
+    return this.transaction("write", () => {
+      const current = this.readDraft(sessionId);
+      if (current.revision === expected + 1 && current.body === body) return current;
+      return this.replaceDraft(current, expected, body);
+    });
+  }
+
   addNote(raw: unknown, prepared?: PreparedImage): void {
     if (!raw || typeof raw !== "object") throw new InputError("Enter a note first.");
     const fields = raw as Record<string, unknown>;
     const id = uuid(fields.id);
     const sessionId = uuid(fields.sessionId);
     const imageId = fields.imageId === undefined ? undefined : uuid(fields.imageId);
+    const expectedDraft = fields.draftRevision === undefined ? undefined : draftRevision(fields.draftRevision);
     const body = textField(fields.body, "note", 16000, imageId !== undefined);
     this.writeTimed((active, now, at) => {
       const original = this.db.prepare(`
@@ -715,6 +767,7 @@ export class Store {
             original.body === body && original.imageId === (imageId ?? null)) return;
         throw new InputError("This note ID already belongs to a different entry.");
       }
+      if (expectedDraft !== undefined) this.replaceDraft(this.readDraft(sessionId), expectedDraft, "");
       const result = this.db.prepare(`
         INSERT INTO notes(id, session_id, body, created_at)
         SELECT ?, id, ?, ? FROM sessions WHERE id = ? AND finished_at IS NULL

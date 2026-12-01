@@ -199,6 +199,8 @@ if (!app.requestSingleInstanceLock()) {
     register("session:phase", input => db.changePhase(input), "phase");
     register("session:break", input => db.startBreak(input), "phase");
     register("session:finish", id => db.finish(id), "archive");
+    register("draft:read", id => db.readDraft(id));
+    register("draft:save", input => db.saveDraft(input));
     register("image:prepare", async (input, win) => {
       const { sessionId, bytes } = (input ?? {}) as { sessionId?: string; bytes?: unknown };
       if (typeof sessionId !== "string") throw new InputError("Select an active session.");
