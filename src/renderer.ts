@@ -118,11 +118,28 @@ function openEditor(note: ArchiveNote, versionIndex = 0): void {
 function checkEditBase(notes: ArchiveNote[]): void {
   if (!editBase) return;
   const latest = notes.find(note => note.id === editBase?.id);
-  if (!latest || latest.updatedAt === editBase.updatedAt) return;
+  if (latest) showCompetingVersion(latest);
+}
+
+function showCompetingVersion(latest: ArchiveNote): void {
+  if (!editBase || latest.id !== editBase.id || latest.updatedAt === editBase.updatedAt) return;
   competingVersion = latest;
   element("latest-text").textContent = latest.body;
   element("edit-conflict").hidden = false;
   updateEditControls();
+}
+
+async function fetchLatestNote(id: string): Promise<void> {
+  try {
+    const result = await api.note(id);
+    if (!result.ok) {
+      element("edit-error").textContent += ` Could not load the latest version: ${result.error}`;
+      return;
+    }
+    if (editBase?.id === id) showCompetingVersion(result.value);
+  } catch {
+    element("edit-error").textContent += " Could not load the latest version. Try again.";
+  }
 }
 
 function closeEditor(): void {
@@ -273,6 +290,7 @@ editForm.addEventListener("submit", async event => {
     if (!result.ok) {
       element("edit-error").textContent = result.error;
       await refresh();
+      await fetchLatestNote(editBase.id);
       return;
     }
     showStatus("Note saved.");

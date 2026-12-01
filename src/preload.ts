@@ -3,6 +3,7 @@ import type { SessionTape } from "./contracts";
 
 const bridge: SessionTape = {
   snapshot: query => ipcRenderer.invoke("archive:snapshot", query),
+  note: id => ipcRenderer.invoke("note:read", id),
   sessionEvents: query => ipcRenderer.invoke("session:events", query),
   start: title => ipcRenderer.invoke("session:start", title),
   changePhase: input => ipcRenderer.invoke("session:phase", input),

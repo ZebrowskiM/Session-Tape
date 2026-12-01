@@ -148,6 +148,51 @@ test("historical search matches one card and restores the original wording", t =
   } finally { db.close(); }
 });
 
+test("historical search case-folds accented text consistently with version badges", t => {
+  const db = new Store(temporaryProfile(t));
+  try {
+    db.start("Accent search");
+    const note = { id: randomUUID(), sessionId: db.snapshot("").active.id, body: "\u017b\u00d3\u0141\u0106 original" };
+    db.addNote(note);
+    db.editNote({
+      id: note.id,
+      body: "current wording",
+      expectedUpdatedAt: db.snapshot("").notes[0].updatedAt,
+    });
+
+    for (const query of ["\u017b\u00d3\u0141\u0106", "\u017c\u00f3\u0142\u0107"]) {
+      const hit = db.snapshot(query).notes.find(candidate => candidate.id === note.id);
+      assert.ok(hit);
+      assert.equal(hit.versions[0].matchesSearch, undefined);
+      assert.equal(hit.versions[1].matchesSearch, true);
+    }
+  } finally { db.close(); }
+});
+
+test("note lookup by ID retrieves the latest version outside the capped search results", t => {
+  const db = new Store(temporaryProfile(t));
+  try {
+    db.start("Conflict recovery");
+    const sessionId = db.snapshot("").active.id;
+    const note = { id: randomUUID(), sessionId, body: "peer original" };
+    db.addNote(note);
+    db.editNote({
+      id: note.id,
+      body: "peer review",
+      expectedUpdatedAt: db.snapshot("").notes[0].updatedAt,
+    });
+    for (let index = 0; index < 100; index++) {
+      db.addNote({ id: randomUUID(), sessionId, body: `peer filler ${index}` });
+    }
+
+    assert.equal(db.snapshot("peer").notes.length, 100);
+    assert.equal(db.snapshot("peer").notes.some(candidate => candidate.id === note.id), false);
+    const latest = db.note(note.id);
+    assert.equal(latest.body, "peer review");
+    assert.deepEqual(latest.versions.map(version => version.body), ["peer review", "peer original"]);
+  } finally { db.close(); }
+});
+
 test("a failed second migration rolls back the entire upgrade and can be retried", t => {
   const path = temporaryProfile(t);
   const seed = new DatabaseSync(path);

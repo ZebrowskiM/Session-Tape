@@ -112,6 +112,7 @@ export type View = "archive" | "panel";
 
 export interface SessionTape {
   snapshot(query: string): Promise<Reply<Snapshot>>;
+  note(id: string): Promise<Reply<Note>>;
   sessionEvents(query: SessionEventQuery): Promise<Reply<SessionEventPage>>;
   start(title: string): Promise<Reply<void>>;
   changePhase(input: PhaseChange): Promise<Reply<void>>;

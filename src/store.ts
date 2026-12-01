@@ -60,6 +60,8 @@ export class Store {
   constructor(path: string, private readonly monotonicNow: () => number = () => performance.now()) {
     this.db = new DatabaseSync(path);
     try {
+      this.db.function("unicode_lower", { deterministic: true }, value =>
+        typeof value === "string" ? value.toLowerCase() : value);
       this.db.exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;");
       this.upgradeCopyPath = this.upgrade();
       // Only intervals observed in this process can extend the last committed phase totals.
@@ -295,18 +297,38 @@ export class Store {
     return this.transaction("read", () => this.readSnapshot(query));
   }
 
+  note(rawId: unknown): Note {
+    const id = uuid(rawId);
+    return this.transaction("read", () => {
+      const row = this.db.prepare(`
+        SELECT n.id, n.session_id AS sessionId, s.title AS sessionTitle, n.body,
+          n.created_at AS createdAt, COALESCE(n.updated_at, n.created_at) AS updatedAt
+        FROM notes n JOIN sessions s ON s.id = n.session_id WHERE n.id = ?
+      `).get(id) as unknown as Omit<Note, "versions"> | undefined;
+      if (!row) throw new InputError("This note is unavailable.");
+      const history = this.db.prepare(`
+        SELECT body, saved_at AS savedAt FROM note_versions
+        WHERE note_id = ? ORDER BY id DESC
+      `).all(id) as unknown as NoteVersion[];
+      return {
+        ...row,
+        versions: [{ body: row.body, savedAt: row.updatedAt }, ...history],
+      };
+    });
+  }
+
   private readSnapshot(query: string): Snapshot {
     const rows = this.db.prepare(`
       SELECT n.id, n.session_id AS sessionId, s.title AS sessionTitle, n.body,
         n.created_at AS createdAt, COALESCE(n.updated_at, n.created_at) AS updatedAt
       FROM notes n JOIN sessions s ON s.id = n.session_id
       WHERE (? <> '' AND (
-        instr(lower(n.body), lower(?)) > 0
-        OR instr(lower(s.title), lower(?)) > 0
+        instr(unicode_lower(n.body), unicode_lower(?)) > 0
+        OR instr(unicode_lower(s.title), unicode_lower(?)) > 0
         OR EXISTS (
           SELECT 1 FROM note_versions v
           WHERE v.note_id = n.id
-            AND instr(lower(v.body), lower(?)) > 0
+            AND instr(unicode_lower(v.body), unicode_lower(?)) > 0
         )
       )) OR ? = ''
       ORDER BY n.rowid DESC LIMIT 100
@@ -316,7 +338,7 @@ export class Store {
       const placeholders = notes.map(() => "?").join(", ");
       const history = this.db.prepare(`
         SELECT note_id AS noteId, body, saved_at AS savedAt,
-          (? <> '' AND instr(lower(body), lower(?)) > 0) AS matched
+          (? <> '' AND instr(unicode_lower(body), unicode_lower(?)) > 0) AS matched
         FROM note_versions
         WHERE note_id IN (${placeholders})
         ORDER BY id DESC
