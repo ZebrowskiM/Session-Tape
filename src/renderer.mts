@@ -1,8 +1,5 @@
-function element<T extends HTMLElement>(id: string): T {
-  const node = document.getElementById(id);
-  if (!node) throw new Error(`Missing UI element: ${id}`);
-  return node as T;
-}
+import { element } from "./dom.mjs";
+import { sessionTimeline } from "./timeline-view.mjs";
 
 const api = window.sessionTape;
 const panel = new URLSearchParams(location.search).get("view") === "panel";
@@ -23,6 +20,10 @@ const removeImage = element<HTMLButtonElement>("remove-image");
 const preview = element<HTMLImageElement>("image-preview");
 const viewer = element<HTMLDialogElement>("image-viewer");
 const fullImage = element<HTMLImageElement>("full-image");
+const timeline = panel ? null : sessionTimeline(id => {
+  fullImage.src = "note-image://saved/" + id + "/full";
+  viewer.showModal();
+});
 const phaseButton = element<HTMLButtonElement>("change-phase");
 const breakForm = element<HTMLFormElement>("break-form");
 const breakLength = element<HTMLSelectElement>("break-length");
@@ -446,6 +447,8 @@ async function refresh(phaseOnly = false): Promise<void> {
     sessionFilter.replaceChildren(new Option("All sessions", ""), ...page.sessions.map(s =>
       new Option(s.title + " · " + new Date(s.startedAt).toLocaleString(), s.id)));
     sessionFilter.value = selected;
+    const finished = page.sessions.filter(session => session.id !== active?.id);
+    void timeline?.update(finished.some(session => session.id === selected) ? selected : null, finished.length > 0);
     element("pages").hidden = page.pages <= 1;
     element("page-count").textContent = `Page ${page.page} of ${page.pages} · ${page.total} notes`;
     prevPage.disabled = page.page <= 1;

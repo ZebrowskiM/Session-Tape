@@ -6,7 +6,7 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self' data: note-image:; script-src 'self'; base-uri 'none'; form-action 'none'">
   <title>Session Tape</title>
   <link rel="stylesheet" href="./style.css">
-  <script src="../dist/renderer.js" defer></script>
+  <script type="module" src="../dist/renderer.mjs"></script>
 </head>
 <body>
   <header>
@@ -77,6 +77,31 @@
         <span id="page-count" aria-live="polite"></span>
         <button type="button" id="next-page" class="quiet" aria-label="Next page">→</button>
       </nav>
+    </section>
+    <section id="timeline" aria-labelledby="timeline-heading" hidden>
+      <h2 id="timeline-heading">Session timeline</h2>
+      <p id="timeline-status" role="status"></p>
+      <button type="button" id="timeline-retry" class="quiet" hidden>Retry timeline</button>
+      <div id="timeline-player" hidden>
+        <div class="replay-viewer">
+          <p id="timeline-event" class="note-meta"></p>
+          <p id="timeline-entry" class="note-text"></p>
+          <button type="button" id="timeline-image" class="image-thumb" aria-label="Open full-size timeline image" hidden>
+            <img id="timeline-thumb" alt="">
+          </button>
+        </div>
+        <div class="replay-controls">
+          <button type="button" id="timeline-play">Play</button>
+          <button type="button" id="timeline-restart" class="quiet">Restart</button>
+          <label>Playback speed <select id="timeline-speed"><option value="1">1×</option><option value="5">5×</option><option value="20">20×</option></select></label>
+          <span id="timeline-time"></span>
+        </div>
+        <label class="sr-only" for="timeline-seek">Seek by elapsed time</label>
+        <input id="timeline-seek" type="range" min="0" step="1" value="0">
+        <div id="timeline-markers" role="group" aria-label="Event markers" aria-description="Use Left and Right to select an event, Home for the first, or End for the last."></div>
+        <p id="timeline-estimate" class="note-meta" hidden>Estimated offsets use saved timestamps where the elapsed clock is unavailable.</p>
+        <details id="timeline-later" hidden><summary>Changes after finish</summary><ol></ol></details>
+      </div>
     </section>
   </main>
   <dialog id="finish-dialog" aria-labelledby="finish-heading">
