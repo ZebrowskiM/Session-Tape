@@ -302,7 +302,7 @@ test("upgrading a v7 active archive starts its checkpoints with measured evidenc
   s.setTime(9000);
   s.db.addNote({ id: randomUUID(), sessionId: s.sessionId, body: "Flag preserved." });
   const old = new DatabaseSync(s.path);
-  try { old.exec("DROP INDEX session_sleep_gaps; DROP TABLE session_checkpoints; PRAGMA user_version = 7"); } finally { old.close(); }
+  try { old.exec("DROP TABLE note_drafts; DROP INDEX session_sleep_gaps; DROP TABLE session_checkpoints; PRAGMA user_version = 7"); } finally { old.close(); }
   s.setTime(90000);
   s.reopen();
   const copy = new DatabaseSync(s.db.upgradeCopyPath, { readOnly: true });
@@ -465,7 +465,7 @@ test("the v8 upgrade preserves a live heartbeat and the verified copy can still 
   s.db.checkpoint("heartbeat");
   const raw = new DatabaseSync(s.path);
   try {
-    raw.exec(`DROP INDEX session_sleep_gaps;
+    raw.exec(`DROP TABLE note_drafts; DROP INDEX session_sleep_gaps;
       ALTER TABLE session_checkpoints RENAME TO newer_checkpoints;
       CREATE TABLE session_checkpoints (
         session_id TEXT PRIMARY KEY, phase_sequence INTEGER NOT NULL,

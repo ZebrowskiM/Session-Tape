@@ -48,6 +48,16 @@ The archive starts at **10 notes per page**, newest first. **Session** restricts
 
 Choose **Mini player** to keep the session clocks and pause/resume control in a separate window while the archive is minimized. **Expand panel** brings back the note editor and its draft. The panel requests always-on-top on Windows, macOS, and Linux X11. On Wayland it remains a separate movable window.
 
+The archive and panel share one text draft per active session. Text saves after you pause typing for half a second, and leaving the editor flushes pending changes. Closing a window or quitting the app also saves pending text. If a draft conflicts or the write fails, the editor stays open so you can recover it. **Draft text saved** means you can reopen the app and continue typing. Images stay in the window where you attached them until you save the note. If both editors change the same draft, copy any local text you want to keep before choosing **Load saved text**.
+
+Choose **Finish session** in either editor. If there is a draft, review the text and choose **Save and finish**, **Discard and finish**, or **Keep working**. Saving records the note and ends the session in one transaction. For a draft with an image, finish in the window where you attached it. If the other window changes the text while you are choosing, reopen Finish to review the updated draft.
+
+Choose **Hide** in the panel or mini player to put it away. The session keeps running and the window retains unsaved text and images. Choose **Show panel** from the Session Tape system tray or macOS menu bar icon to return to the same window and mode. You can also use **Open panel** in the archive to return directly to the editor. On desktops without a visible tray icon, launching Session Tape again brings the archive forward.
+
+The editor and mini player each remember their own size between launches. On Windows, macOS, and X11, both reopen at the last panel position. If you disconnect a monitor or change its scaling, the panel fits the available desktop, including the next time you open it. Expanding the mini player near a screen edge keeps the editor on the same display. On Wayland, the compositor controls window placement.
+
+An exclusive fullscreen app can cover the panel. On macOS the panel normally stays in its Space, and a fullscreen app may occupy a different Space. Switch back to the panel’s Space to reach it. On Windows, lock screens and UAC prompts that use the secure desktop temporarily replace the desktop containing the panel. Return to your desktop to continue typing. On Wayland, you can drag the panel by its title bar or use the note editor and session controls in the archive.
+
 ## Example: fictional CSV handoff
 
 A readable sample of the longer handoff story — original snip caption, decision to keep both orders, and a separately dated correction — lives in [`examples/csv-handoff/report.md`](examples/csv-handoff/report.md). Open that report alone and identify the decision and the correction (including which earlier event the correction references). All data there is invented. The snip graphic is a **design preview**, not a screenshot of a shipping feature.
@@ -58,6 +68,7 @@ A readable sample of the longer handoff story — original snip caption, decisio
 | --- | --- |
 | `npm run build` | Type-check and compile the TypeScript into `dist/`. |
 | `npm test` | Build and run the SQLite persistence, validation and retry tests in temporary profiles. |
+| `npm run test:panel` | Open Electron and check autosave, quit and relaunch, Finish choices, two-window conflicts, and shortcut save through a one-minute break. Requires a graphical desktop. |
 | `npm run package` | Produce a runnable application directory for the current platform under `out/`. |
 | `npm run make` | Produce a host-platform application ZIP under `out/make/`. |
 
@@ -74,6 +85,8 @@ The main process owns both windows and the database. It uses `node:sqlite` suppl
 
 User data lives in `session-tape.sqlite` inside Electron’s per-user application-data folder for **Session Tape**. The app stores timestamps in UTC and displays them in the local time zone. Local storage relies on the device for at-rest protection.
 
+Archive format 10 adds one shared text draft per active session. Both windows can call `readDraft(sessionId)` and pass its revision to `saveDraft({ sessionId, expectedRevision, body })`. Passing `draftRevision` to `addNote` clears that revision in the same transaction that saves the note. Drafts stay out of search and the session event log.
+
 Read a session’s history with `sessionEvents({ sessionId, afterSequence })`. A successful reply’s value contains up to 100 `events` and a `nextSequence` cursor. Pass that cursor as `afterSequence` to continue. A null cursor means the read reached the end. Reconstructed history preserves each note’s revision order and original timestamps. Older archives cannot always establish which side of session finish an edit occurred on.
 
 Recorded events use the process monotonic clock for `elapsedMs`. Whether that clock advances during system sleep depends on the OS. Use the per-session sequence for replay. An unknown elapsed time is stored as null.
@@ -82,7 +95,7 @@ For a `break.ended` event, `elapsedMs` locates the effective boundary on the ses
 
 ### Recover an archive after an upgrade failure
 
-Before changing an existing archive, Session Tape saves a verified copy beside the live database. The filename includes the source schema version, from `session-tape.sqlite.before-v1-upgrade.sqlite` through `session-tape.sqlite.before-v8-upgrade.sqlite`. The copy includes committed changes in SQLite’s write-ahead log. The app holds the SQLite write lock during copying, verification, and migration so another writer cannot change the archive between those steps. Large archives can take longer to open.
+Before changing an existing archive, Session Tape saves a verified copy beside the live database. The filename includes the source schema version, from `session-tape.sqlite.before-v1-upgrade.sqlite` through `session-tape.sqlite.before-v9-upgrade.sqlite`. The copy includes committed changes in SQLite’s write-ahead log. The app holds the SQLite write lock during copying, verification, and migration so another writer cannot change the archive between those steps. Large archives can take longer to open.
 
 After a successful upgrade the app shows the recovery file’s path. The file contains your unencrypted notes and edit history. Keep it until you have checked the upgraded archive, then delete it if you no longer need it. Each upgrade retry replaces the copy for that source version only after verifying the new copy.
 

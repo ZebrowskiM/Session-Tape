@@ -12,7 +12,8 @@
   <header>
     <div class="wordmark"><img src="../session-tape-mark.svg" alt=""><span>Session Tape</span></div>
     <div class="window-controls"><button type="button" id="mini-mode" class="quiet">Mini player</button>
-      <button type="button" id="switch" class="quiet">Open panel</button></div>
+      <button type="button" id="switch" class="quiet">Open panel</button>
+      <button type="button" id="hide-panel" class="quiet" aria-label="Hide panel" hidden>Hide</button></div>
   </header>
   <main>
     <h1 id="heading">Session archive</h1>
@@ -48,6 +49,8 @@
       <form id="note-form" hidden>
         <label for="note">Quick note</label>
         <textarea id="note" maxlength="16000" rows="3" placeholder="What did you try or decide?" required></textarea>
+        <div><small id="draft-status" role="status"></small>
+          <button type="button" class="quiet" id="draft-action" hidden></button></div>
         <div class="attach-controls">
           <button type="button" class="quiet" id="choose-image">Attach image</button>
           <input type="file" id="image-file" accept="image/png,image/jpeg" hidden>
@@ -76,6 +79,16 @@
       </nav>
     </section>
   </main>
+  <dialog id="finish-dialog" aria-labelledby="finish-heading">
+    <h2 id="finish-heading">Finish with this draft?</h2>
+    <p id="finish-text"></p>
+    <p id="finish-image" hidden>This draft includes an attached image.</p>
+    <form method="dialog">
+      <button class="quiet" value="keep" autofocus>Keep working</button>
+      <button class="quiet" value="discard">Discard and finish</button>
+      <button id="finish-save" value="save">Save and finish</button>
+    </form>
+  </dialog>
   <dialog id="image-viewer" aria-label="Attached image"><form method="dialog"><button>Close image</button></form><img id="full-image" alt="Full-size note attachment"></dialog>
   <dialog id="edit-dialog" aria-labelledby="edit-heading">
     <form id="edit-form">
