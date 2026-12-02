@@ -2,7 +2,7 @@
 
 Session Tape is a local-first desktop notebook for documenting the human decisions behind AI-assisted code, research, and document review. Write down what was suggested, what you checked, and what you decided so someone else can follow your reasoning later.
 
-The archive and quick-note panel share a local SQLite database. Both can save timestamped notes with an image. The mini player shows the current session, and the archive supports search, session filters, pagination, and note version history. Finished sessions can be replayed from the archive. Linked corrections and export verification are planned.
+The archive and quick-note panel share a local SQLite database. Both can save timestamped notes with an image. The mini player shows the current session, and the archive supports search, session filters, pagination, and note version history. Finished sessions can be replayed from the archive. You can correct a finished session’s notes and image captions or add a separately dated late note. Export verification is planned.
 
 ## Run locally
 
@@ -44,11 +44,13 @@ Each note can hold one image up to 20 MiB and 32 megapixels. Check the preview, 
 
 ### Find notes and pop out the session
 
-The archive starts at **10 notes per page**, newest first. **Session** restricts results to one recording and works together with the search box. Set **Notes per page** to 10, 20, 50, or 100. Previous and Next appear when the matching notes fill more than one page. Search includes session titles, current note text and captions, and their earlier versions. Expand **Version history** to see which wording matched. **Restore this version** opens that text for review. Saving adds a new edit and keeps the intervening versions and any attached image.
+The archive starts at **10 notes per page**, newest first. **Session** restricts results to one recording and works together with the search box. Set **Items per page** to 10, 20, 50, or 100. Previous and Next appear when the matching notes fill more than one page. Search includes session titles, current note text and captions, and their earlier versions. Expand **Version history** to see which wording matched. **Restore this version** opens that text for review. Saving adds a new edit and keeps the intervening versions and any attached image.
 
 Choose a finished recording in the **Session** filter to open its timeline below the notes. Select a marker to see the entry and phase at that exact event. The last note or image stays visible across pauses and breaks. With a marker focused, use Left or Right to step through events, including ones with the same timestamp. Home and End jump to the first and last markers.
 
-Drag the elapsed-time slider to seek and pause. A seek includes all events at that offset, in saved sequence order. **Play** runs at 1×, 5×, or 20×. You can change speed during replay. **Restart** returns to the first marker and keeps the current play or pause state. Playback stops at Finish. Edits recorded after Finish appear separately under **Changes after finish**, with links back to their original entries.
+Drag the elapsed-time slider to seek and pause. A seek includes all events at that offset, in saved sequence order. **Play** runs at 1×, 5×, or 20×. You can change speed during replay. **Restart** returns to the first marker and keeps the current play or pause state. Playback stops at Finish. Choose **Correct note** or **Correct caption** on an archived entry to save a revision with an optional reason. To record something you learned later, select the finished session and choose **Add late note**. Both appear under **Changes after finish**. Each correction links to its original entry. A late note has its own timestamp and no position on the original playback.
+
+Set **Show** to **Changes after finish** to search individual revisions and late notes by their text, reason, or session title. **Change date** uses the calendar day where the change was recorded. Older records with an unknown offset use UTC. Choose **Open correction** or **Open late note** to jump to that change in the timeline.
 
 An ≈ marker means the archive lacks a recorded elapsed offset. Replay estimates its position from saved timestamps, bounded by neighboring recorded offsets and event order. These estimates are for navigation only. Session clock totals are stored separately.
 

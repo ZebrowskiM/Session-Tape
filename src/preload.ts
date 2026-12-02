@@ -15,6 +15,7 @@ const bridge: SessionTape = {
   addNote: note => ipcRenderer.invoke("note:add", note),
   readDraft: sessionId => ipcRenderer.invoke("draft:read", sessionId),
   saveDraft: input => ipcRenderer.invoke("draft:save", input),
+  addLateNote: note => ipcRenderer.invoke("note:late", note),
   editNote: note => ipcRenderer.invoke("note:edit", note),
   show: view => ipcRenderer.invoke("window:show", view),
   hidePanel: () => ipcRenderer.invoke("window:hide-panel"),
