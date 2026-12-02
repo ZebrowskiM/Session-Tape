@@ -36,16 +36,27 @@ const unverifiedClock = element("unverified-clock");
 const unverifiedTime = element("unverified-time");
 const unknownGaps = element("unknown-gaps");
 const clockNote = element("clock-note");
+const finishDialog = element<HTMLDialogElement>("finish-dialog");
 const finishButton = element<HTMLButtonElement>("finish");
 const clearDraft = element<HTMLButtonElement>("clear-draft");
 const notice = element("status");
 let active: import("./contracts").Session | null = null;
-let draftSession: string | null = null;
-let pendingNote: import("./contracts").NoteInput | null = null;
+type NoteDraft = import("./contracts").NoteDraft;
+const draftStatus = element("draft-status");
+const draftAction = element<HTMLButtonElement>("draft-action");
+// The text in this window is based on baseDraft. Keep newer revisions separate until they can be adopted.
+let baseDraft: NoteDraft | null = null;
+let latestDraft: NoteDraft | null = null;
+let draftWrite: Promise<void> | null = null;
+let draftTimer: number | undefined;
+let draftError = "";
+let pendingNoteId: string | null = null;
 let imageId: string | undefined;
 let importing = false;
 let reading = 0;
 let saving = false;
+let finishing = false;
+let submission: Promise<void> | undefined;
 let notesPending = true;
 let clockInterval: number | undefined;
 let mini = false;
@@ -72,8 +83,10 @@ let lastRenderedQuery = "";
 document.body.classList.toggle("panel", panel);
 element("heading").textContent = panel ? "Quick note" : "Session archive";
 element("switch").textContent = panel ? "Open archive" : "Open panel";
+const hidePanel = element<HTMLButtonElement>("hide-panel");
+hidePanel.hidden = !panel;
+hidePanel.addEventListener("click", () => { void apply(api.hidePanel()); });
 element("archive").hidden = panel;
-finishButton.hidden = panel;
 element("shortcut").textContent = /mac/i.test(navigator.platform) ? "⌘ + Enter" : "Ctrl + Enter";
 element("snip-hint").textContent = /Win/i.test(navigator.platform) ? "Win + Shift + S to snip. Copy your marked-up image and paste it here."
   : /Mac/i.test(navigator.platform) ? "Control + Shift + Command + 4 to copy a selection. Paste it here."
@@ -84,30 +97,111 @@ function showStatus(message: string, error = false): void {
   notice.classList.toggle("error", error);
 }
 
+function orphanedDraft(): boolean {
+  return Boolean(baseDraft && baseDraft.sessionId !== active?.id &&
+    ((bodyField.value && bodyField.value !== baseDraft.body) || imageId || importing));
+}
+
+function draftConflict(): boolean {
+  return Boolean(baseDraft && latestDraft?.sessionId === baseDraft.sessionId && latestDraft.revision > baseDraft.revision);
+}
+
 function controls(): void {
-  const orphan = Boolean((bodyField.value || imageId || importing) && draftSession && draftSession !== active?.id);
+  const orphan = orphanedDraft();
+  const conflict = draftConflict();
   noteForm.hidden = !active && !orphan;
-  saveButton.disabled = saving || importing || !active || orphan;
-  chooseImage.disabled = saveButton.disabled;
-  removeImage.disabled = saving || importing;
-  clearDraft.disabled = saving || importing;
+  const busy = saving || finishing || importing || !active || orphan;
+  finishButton.disabled = busy || conflict;
+  bodyField.readOnly = saving || finishing;
+  saveButton.disabled = busy || (conflict && !pendingNoteId);
+  chooseImage.disabled = busy;
+  removeImage.disabled = saving || finishing || importing;
+  clearDraft.disabled = saving || finishing || importing || Boolean(draftWrite);
   bodyField.required = !imageId;
   clearDraft.hidden = !orphan;
   if (orphan) showStatus("The original session is closed. Copy any text you need, then clear this draft.", true);
+
+  let message = "";
+  if (baseDraft && !orphan) {
+    if (conflict) message = "Draft changed in the other window. Copy any text you want to keep before loading the saved text.";
+    else if (draftError) message = draftError;
+    else if (draftWrite || bodyField.value !== baseDraft.body) message = "Text save pending…";
+    else if (baseDraft.body) message = "Draft text saved.";
+  }
+  if (draftStatus.textContent !== message) draftStatus.textContent = message;
+  draftAction.hidden = orphan || (!conflict && !draftError);
+  draftAction.disabled = saving || finishing || Boolean(draftWrite);
+  draftAction.textContent = conflict ? "Load saved text" : "Retry save";
 }
+
+function useLatestDraft(): void {
+  baseDraft = latestDraft;
+  const text = baseDraft?.body ?? "";
+  // Assigning even an identical value can move the caret in a focused editor.
+  if (bodyField.value !== text) bodyField.value = text;
+  pendingNoteId = null;
+  draftError = "";
+}
+
+function reconcileDraft(): void {
+  const canAdopt = baseDraft?.sessionId !== latestDraft?.sessionId ||
+    (draftConflict() && (bodyField.value === baseDraft?.body || bodyField.value === latestDraft?.body));
+  if (canAdopt && !saving && !draftWrite && !orphanedDraft()) useLatestDraft();
+  controls();
+}
+
+function observeDraft(draft: NoteDraft | null): void {
+  if (!draft || latestDraft?.sessionId !== draft.sessionId || draft.revision > latestDraft.revision) latestDraft = draft;
+  reconcileDraft();
+}
+
+async function flushDraft(): Promise<boolean> {
+  window.clearTimeout(draftTimer);
+  while (draftWrite) await draftWrite;
+  if (!baseDraft || saving) return true;
+  if (orphanedDraft() || draftConflict()) return false;
+  const { sessionId, revision, body } = baseDraft;
+  const text = bodyField.value;
+  if (text === body) return true;
+  draftError = "";
+  draftWrite = api.saveDraft({ sessionId, expectedRevision: revision, body: text }).then(result => {
+    if (result.ok) {
+      baseDraft = result.value;
+      if (sessionId === active?.id) observeDraft(result.value);
+    } else {
+      draftError = result.error;
+    }
+  }).catch(() => {
+    draftError = "Could not confirm the draft save. Your text is still here.";
+  }).finally(() => {
+    draftWrite = null;
+    reconcileDraft();
+  });
+  await draftWrite;
+  return !draftError && !draftConflict() && !orphanedDraft();
+}
+
+draftAction.addEventListener("click", () => {
+  if (draftConflict()) {
+    useLatestDraft();
+    controls();
+    bodyField.focus();
+  } else {
+    void flushDraft();
+  }
+});
 
 async function attachFile(file: File): Promise<void> {
   if (chooseImage.disabled || !active) return;
   if (file.size > 20 * 1024 * 1024) { showStatus("Choose a PNG or JPEG up to 20 MiB.", true); return; }
   const sessionId = active.id;
-  draftSession = sessionId;
   importing = true;
   controls();
   try {
     const result = await api.prepareImage(sessionId, new Uint8Array(await file.arrayBuffer()));
     if (!result.ok) { showStatus(result.error, true); return; }
     imageId = result.value.id;
-    pendingNote = null;
+    pendingNoteId = null;
     preview.src = result.value.preview;
     element("image-draft").hidden = false;
     showStatus("Image attached. Add an optional caption, then save.");
@@ -115,7 +209,6 @@ async function attachFile(file: File): Promise<void> {
     showStatus("Could not load the image. Try choosing the file again.", true);
   } finally {
     importing = false;
-    if (!imageId && !bodyField.value) draftSession = null;
     controls();
   }
 }
@@ -123,7 +216,7 @@ async function attachFile(file: File): Promise<void> {
 function clearImage(): void {
   if (imageId) void api.discardImage(imageId).catch(() => {});
   imageId = undefined;
-  pendingNote = null;
+  pendingNoteId = null;
   preview.removeAttribute("src");
   element("image-draft").hidden = true;
 }
@@ -142,7 +235,6 @@ noteForm.addEventListener("paste", event => {
 });
 removeImage.addEventListener("click", () => {
   clearImage();
-  if (!bodyField.value) draftSession = null;
   showStatus("");
   controls();
 });
@@ -331,6 +423,8 @@ async function refresh(phaseOnly = false): Promise<void> {
     if (!result.ok) { showStatus(result.error, true); return; }
     const previous = active;
     active = result.value.active;
+    if (finishDialog.open && previous?.id !== active?.id) finishDialog.close("keep");
+    observeDraft(result.value.draft);
     if (previous?.phase === "break" && previous.id === active?.id && active.phase === "focus") {
       showStatus("Focus resumed.");
     }
@@ -344,7 +438,6 @@ async function refresh(phaseOnly = false): Promise<void> {
       element("phase-name").textContent = active.phase ? labels[active.phase] : "Phase unknown";
       phaseButton.textContent = active.phase === "break" ? "End early" : active.phase === "focus" ? "Pause" : "Resume focus";
     }
-    controls();
     if (panel || !notesPending) return;
     notesPending = false;
     const page = result.value.archivePage!;
@@ -481,48 +574,118 @@ breakForm.addEventListener("submit", async event => {
   button.disabled = false;
 });
 
+function chooseFinish(draft: NoteDraft): Promise<"save" | "discard" | "keep"> {
+  element("finish-text").textContent = draft.body;
+  element("finish-image").hidden = !imageId;
+  element<HTMLButtonElement>("finish-save").disabled = !draft.body.trim() && !imageId;
+  finishDialog.returnValue = "keep";
+  const choice = new Promise<"save" | "discard" | "keep">(resolve => {
+    finishDialog.addEventListener("close", () => {
+      const value = finishDialog.returnValue;
+      resolve(value === "save" || value === "discard" ? value : "keep");
+    }, { once: true });
+  });
+  finishDialog.showModal();
+  return choice;
+}
+
 finishButton.addEventListener("click", async () => {
-  if (!active) return;
-  if (bodyField.value.trim() || imageId || importing) { showStatus("Save or clear your draft before finishing this session.", true); return; }
-  finishButton.disabled = true;
-  if (await apply(api.finish(active.id))) { showStatus("Session finished."); await refresh(); }
-  finishButton.disabled = false;
+  if (!active || finishButton.disabled) return;
+  const sessionId = active.id;
+  finishing = true;
+  controls();
+  try {
+    if (!await flushDraft()) return;
+    const result = await api.inspectFinishDraft(sessionId);
+    if (!result.ok) { showStatus(result.error, true); return; }
+    if (active?.id !== sessionId) return;
+    const draft = result.value;
+    observeDraft(draft);
+    if (draftConflict()) return;
+    const action = draft.body || imageId ? await chooseFinish(draft) : "empty";
+    if (action === "keep" || active?.id !== sessionId) return;
+    const input: import("./contracts").FinishDraft = { sessionId, expectedRevision: draft.revision, action, ...(action === "save" && { imageId }) };
+    if (await apply(api.finish(input))) {
+      clearImage();
+      bodyField.value = "";
+      showStatus("Session finished.");
+    }
+    await refresh();
+  } catch {
+    showStatus("Could not confirm the session finish. Check the archive and try again.", true);
+    await refresh();
+  } finally {
+    finishing = false;
+    reconcileDraft();
+  }
 });
 
 bodyField.addEventListener("input", () => {
-  if (!bodyField.value && !imageId && !importing) draftSession = null;
-  else if (!draftSession) draftSession = active?.id ?? null;
-  pendingNote = null;
-  controls();
+  window.clearTimeout(draftTimer);
+  draftError = "";
+  pendingNoteId = null;
+  reconcileDraft();
+  if (!draftConflict() && !orphanedDraft()) draftTimer = window.setTimeout(() => void flushDraft(), 500);
 });
+bodyField.addEventListener("blur", () => void flushDraft());
+window.addEventListener("blur", () => void flushDraft());
 clearDraft.addEventListener("click", () => {
   clearImage();
-  bodyField.value = "";
-  draftSession = null;
-  pendingNote = null;
+  useLatestDraft();
   showStatus("");
   controls();
 });
-noteForm.addEventListener("submit", async event => {
+noteForm.addEventListener("submit", event => {
   event.preventDefault();
-  if (saving || importing || !active || (draftSession && draftSession !== active.id)) return;
+  if (!saving) submission = submitNote();
+});
+
+async function submitNote(): Promise<void> {
+  if (saveButton.disabled || !active || !baseDraft) return;
   if (!bodyField.value.trim() && !imageId) { showStatus("Enter a note or attach an image first.", true); return; }
-  pendingNote ??= { id: crypto.randomUUID(), sessionId: active.id, body: bodyField.value, imageId };
   saving = true;
-  bodyField.readOnly = true;
+  window.clearTimeout(draftTimer);
   controls();
-  if (await apply(api.addNote(pendingNote))) {
-    clearImage();
-    bodyField.value = "";
-    draftSession = null;
-    pendingNote = null;
-    showStatus("Note saved.");
+  try {
+    // A blur may already be saving this text. Submit against its acknowledged revision.
+    await draftWrite;
+    if (baseDraft.sessionId !== active?.id || (draftConflict() && !pendingNoteId)) return;
+    pendingNoteId ??= crypto.randomUUID();
+    const note = { id: pendingNoteId, sessionId: active.id, body: bodyField.value, imageId, draftRevision: baseDraft.revision };
+    if (await apply(api.addNote(note))) {
+      clearImage();
+      bodyField.value = "";
+      baseDraft = { sessionId: note.sessionId, revision: note.draftRevision + 1, body: "" };
+      if (active?.id === note.sessionId) observeDraft(baseDraft);
+      draftError = "";
+      showStatus("Note saved.");
+    }
     await refresh();
+  } finally {
+    saving = false;
+    reconcileDraft();
+    if (!noteForm.hidden) bodyField.focus();
   }
-  bodyField.readOnly = false;
-  saving = false;
-  controls();
-  if (!noteForm.hidden) bodyField.focus();
+  // A failed note insertion may still leave local text we can persist as a draft.
+  if (pendingNoteId) await flushDraft();
+}
+
+// A quit can overlap a window close. Release input only after both requests end.
+let editorHolds = 0;
+api.onPrepareDraft(async reason => {
+  editorHolds++;
+  document.body.inert = true;
+  await submission;
+  if (reason === "finish" && (importing || imageId)) {
+    showStatus("Finish in this window to include the image, or remove it first.", true);
+    return false;
+  }
+  const ready = await flushDraft();
+  if (!ready) showStatus("Your draft is still open. Resolve the draft or retry the save.", true);
+  return ready;
+}, () => {
+  editorHolds--;
+  document.body.inert = editorHolds > 0;
 });
 
 bodyField.addEventListener("keydown", event => {
@@ -544,10 +707,19 @@ function turnPage(direction: number): void {
 prevPage.addEventListener("click", () => turnPage(-1));
 nextPage.addEventListener("click", () => turnPage(1));
 const unsubscribe = api.onChange(phaseOnly => void refresh(phaseOnly));
-document.addEventListener("visibilitychange", () => { if (!document.hidden) void refresh(true); });
+const unsubscribeDraft = api.onDraftChange(draft => {
+  if (draft.sessionId === active?.id) observeDraft(draft);
+  else void refresh(true);
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) void flushDraft();
+  else void refresh(true);
+});
 window.addEventListener("pagehide", () => {
   window.clearInterval(clockInterval);
   unsubscribe();
   unsubscribeMini();
+  unsubscribeDraft();
+  window.clearTimeout(draftTimer);
 }, { once: true });
 void refresh();

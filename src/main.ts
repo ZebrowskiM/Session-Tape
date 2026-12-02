@@ -1,9 +1,12 @@
-import { app, BrowserWindow, dialog, ipcMain, powerMonitor, protocol, session } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, powerMonitor, protocol, screen, session, Tray } from "electron";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Reply, View } from "./contracts";
 import { HEARTBEAT_MS, InputError, Store } from "./store";
 import { prepareImage, type PreparedImage } from "./note-image";
+import { fitPanelToDisplay, watchPanelDisplay } from "./panel-bounds";
+import { withPreparedEditors } from "./prepare-editors";
+import { PanelPlacement } from "./panel-placement";
 
 const windows = new Map<View, BrowserWindow>();
 const draftImages = new WeakMap<BrowserWindow, { sessionId: string; image: PreparedImage }>();
@@ -14,20 +17,23 @@ let checkpointTimer: NodeJS.Timeout | undefined;
 let wakeRetry: NodeJS.Timeout | undefined;
 const page = join(__dirname, "../ui/index.html");
 let miniPanel = false;
-let panelSize = { width: 390, height: 540 };
+let placement: PanelPlacement;
+let tray: Tray | undefined;
+let preparingQuit = false;
+let quitApproved = false;
+const canPositionPanel = process.platform !== "linux" || process.env.XDG_SESSION_TYPE === "x11";
 
 function showWindow(view: View, mini = false): BrowserWindow {
   const existing = windows.get(view);
   if (existing) {
     if (existing.isMinimized()) existing.restore();
     if (view === "panel" && miniPanel !== mini) {
-      if (mini) {
-        const [width, height] = existing.getSize();
-        panelSize = { width, height };
-      }
+      placement.remember(existing, miniPanel);
       miniPanel = mini;
       existing.setMinimumSize(330, mini ? 180 : 320);
-      existing.setSize(mini ? 375 : panelSize.width, mini ? 225 : panelSize.height);
+      const size = placement.size(mini);
+      if (canPositionPanel) fitPanelToDisplay(existing, screen, size);
+      else existing.setSize(size.width, size.height);
       existing.webContents.send("window:mini-changed", mini);
     }
     existing.show();
@@ -39,16 +45,46 @@ function showWindow(view: View, mini = false): BrowserWindow {
   if (compact) miniPanel = mini;
   const win = new BrowserWindow({
     title: compact ? "Session Tape · Quick note" : "Session Tape",
-    width: compact ? (mini ? 375 : panelSize.width) : 880, height: compact ? (mini ? 225 : panelSize.height) : 760,
+    ...(compact ? placement.openingBounds(mini, screen) : { width: 880, height: 760 }),
     minWidth: compact ? 330 : 470, minHeight: compact ? (mini ? 180 : 320) : 480,
     show: false, backgroundColor: "#f5f0e5", autoHideMenuBar: true,
-    alwaysOnTop: compact && (process.platform !== "linux" || process.env.XDG_SESSION_TYPE === "x11"),
+    alwaysOnTop: compact && canPositionPanel,
     webPreferences: {
       preload: join(__dirname, "preload.js"),
       sandbox: true, contextIsolation: true, nodeIntegration: false,
     },
   });
   windows.set(view, win);
+  let preparingClose = false;
+  let closeApproved = false;
+  win.on("close", event => {
+    if (closeApproved || quitApproved || win.webContents.isCrashed()) return;
+    event.preventDefault();
+    if (preparingClose || preparingQuit) return;
+    preparingClose = true;
+    void withPreparedEditors([win], "close", () => {
+      closeApproved = true;
+      win.close();
+    }).catch(error => console.warn("Window stayed open.", error.message))
+      .finally(() => { preparingClose = false; });
+  });
+  if (compact) {
+    if (canPositionPanel) watchPanelDisplay(win, screen);
+    let saveTimer: NodeJS.Timeout | undefined;
+    const save = () => {
+      clearTimeout(saveTimer);
+      placement.remember(win, miniPanel);
+      placement.save();
+    };
+    const scheduleSave = () => {
+      clearTimeout(saveTimer);
+      saveTimer = setTimeout(save, 300);
+    };
+    win.on("move", scheduleSave);
+    win.on("resize", scheduleSave);
+    win.on("close", save);
+    win.once("closed", () => clearTimeout(saveTimer));
+  }
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   win.webContents.on("will-navigate", event => event.preventDefault());
   win.once("ready-to-show", () => win.show());
@@ -64,6 +100,23 @@ function showWindow(view: View, mini = false): BrowserWindow {
 
 function notifyWindows(phaseOnly: boolean): void {
   for (const win of windows.values()) win.webContents.send("archive:changed", phaseOnly);
+}
+
+function installTray(): void {
+  try {
+    tray = new Tray(join(__dirname, "../ui/tray.png"));
+    tray.setToolTip("Session Tape");
+    tray.setContextMenu(Menu.buildFromTemplate([
+      { label: "Show panel", click: () => showWindow("panel", windows.has("panel") && miniPanel) },
+      { label: "Open archive", click: () => showWindow("archive") },
+      { type: "separator" },
+      { label: "Quit Session Tape", click: () => app.quit() },
+    ]));
+  } catch (error) {
+    tray?.destroy();
+    tray = undefined;
+    console.warn("Could not install the Session Tape tray icon.", error);
+  }
 }
 
 function checkpoint(source: "heartbeat" | "quit"): void {
@@ -127,6 +180,7 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   app.on("second-instance", () => { if (app.isReady() && store) showWindow("archive"); });
   app.whenReady().then(() => {
+    placement = new PanelPlacement(join(app.getPath("userData"), "panel-placement.json"), canPositionPanel);
     const db = new Store(join(app.getPath("userData"), "session-tape.sqlite"), undefined, {
       onPhaseChange() {
         clearTimeout(breakTimeout);
@@ -161,7 +215,23 @@ if (!app.requestSingleInstanceLock()) {
     register("session:start", title => db.start(title), "archive");
     register("session:phase", input => db.changePhase(input), "phase");
     register("session:break", input => db.startBreak(input), "phase");
-    register("session:finish", id => db.finish(id), "archive");
+    const peers = (sender: BrowserWindow) => [...windows.values()].filter(win => win !== sender);
+    register("session:finish-draft", (id, win) => withPreparedEditors(peers(win), "finish", () => db.readDraft(id)));
+    register("session:finish", (input, win) => withPreparedEditors(peers(win), "finish", () => {
+      const id = typeof input === "string" ? input : (input as { sessionId?: unknown } | null)?.sessionId;
+      const attachment = draftImages.get(win);
+      const matchingAttachment = attachment && attachment.sessionId === id ? attachment : undefined;
+      db.finish(input, matchingAttachment?.image);
+      if (matchingAttachment) draftImages.delete(win);
+    }), "archive");
+    register("draft:read", id => db.readDraft(id));
+    register("draft:save", (input, sender) => {
+      const draft = db.saveDraft(input);
+      for (const win of windows.values()) {
+        if (win !== sender) win.webContents.send("draft:changed", draft);
+      }
+      return draft;
+    });
     register("image:prepare", async (input, win) => {
       const { sessionId, bytes } = (input ?? {}) as { sessionId?: string; bytes?: unknown };
       if (typeof sessionId !== "string") throw new InputError("Select an active session.");
@@ -184,7 +254,15 @@ if (!app.requestSingleInstanceLock()) {
       showWindow(view === "mini" ? "panel" : view, view === "mini");
     });
     register("window:is-mini", (_input, win) => win === windows.get("panel") && miniPanel);
+    register("window:hide-panel", (_input, win) => {
+      if (win !== windows.get("panel")) throw new InputError("Only the panel can hide itself.");
+      return withPreparedEditors([win], "close", () => {
+        if (!tray && !windows.has("archive")) win.minimize();
+        else win.hide();
+      });
+    });
     const archive = showWindow("archive");
+    installTray();
     const copy = db.upgradeCopyPath;
     if (copy) {
       archive.once("ready-to-show", () => {
@@ -204,8 +282,22 @@ if (!app.requestSingleInstanceLock()) {
       "To access an existing archive after a failed upgrade, use the app version that last opened it successfully.");
     app.quit();
   });
+  app.on("before-quit", event => {
+    if (quitApproved || !windows.size) return;
+    event.preventDefault();
+    if (preparingQuit) return;
+    preparingQuit = true;
+    const open = [...windows.values()];
+    void withPreparedEditors(open, "close", () => {
+      if ([...windows.values()].some(win => !open.includes(win))) throw new InputError("A window opened. Try quitting again.");
+      quitApproved = true;
+      app.quit();
+    }).catch(error => console.warn("Quit cancelled.", error.message))
+      .finally(() => { preparingQuit = false; });
+  });
   app.on("window-all-closed", () => app.quit());
   app.on("will-quit", () => {
+    tray?.destroy();
     clearTimeout(breakTimeout);
     clearTimeout(wakeRetry);
     clearInterval(checkpointTimer);
