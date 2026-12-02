@@ -1,4 +1,4 @@
-import { element } from "./dom.mjs";
+import { amendmentTime, element } from "./dom.mjs";
 import { sessionTimeline } from "./timeline-view.mjs";
 
 const api = window.sessionTape;
@@ -9,6 +9,9 @@ const titleField = element<HTMLInputElement>("title");
 const bodyField = element<HTMLTextAreaElement>("note");
 const searchField = element<HTMLInputElement>("search");
 const sessionFilter = element<HTMLSelectElement>("session-filter");
+const archiveView = element<HTMLSelectElement>("archive-view");
+const amendmentDate = element<HTMLInputElement>("amendment-date");
+const addLate = element<HTMLButtonElement>("add-late");
 const sizeField = element<HTMLSelectElement>("page-size");
 const prevPage = element<HTMLButtonElement>("prev-page");
 const nextPage = element<HTMLButtonElement>("next-page");
@@ -79,6 +82,8 @@ let editBase: ArchiveNote | null = null;
 let competingVersion: ArchiveNote | null = null;
 let editTrigger: HTMLElement | null = null;
 let editSaving = false;
+let lateNote: { id: string; sessionId: string } | null = null;
+const editReason = element<HTMLTextAreaElement>("edit-reason");
 let lastRenderedQuery = "";
 
 document.body.classList.toggle("panel", panel);
@@ -284,7 +289,10 @@ function showClocks({ active: session, clock, breakRemainingMs: remaining }: imp
 }
 
 function updateEditControls(): void {
-  editField.readOnly = editSaving;
+  const correction = !!editBase && editBase.sessionId !== active?.id;
+  element("edit-reason-field").hidden = !lateNote && !correction;
+  editReason.readOnly = editField.readOnly = editSaving;
+  editSubmit.textContent = lateNote ? "Save late note" : correction ? "Save correction" : "Save edit";
   element<HTMLButtonElement>("cancel-edit").disabled = editSaving;
   element<HTMLButtonElement>("review-edit").disabled = editSaving;
   editField.required = !editBase?.imageId;
@@ -295,10 +303,11 @@ function openEditor(note: ArchiveNote, trigger: HTMLElement, versionIndex = 0): 
   const version = note.versions[versionIndex];
   editBase = note;
   competingVersion = null;
+  editReason.value = "";
   editTrigger = trigger;
   element("edit-conflict").hidden = true;
   element("edit-error").textContent = "";
-  element("edit-heading").textContent = versionIndex ? "Restore an earlier version" : "Edit note";
+  element("edit-heading").textContent = versionIndex ? "Restore an earlier version" : note.sessionId === active?.id ? "Edit note" : note.imageId ? "Correct caption" : "Correct note";
   element("edit-context").textContent = `${note.sessionTitle} · Version from ${new Date(version.savedAt).toLocaleString()}`;
   editField.value = version.body;
   updateEditControls();
@@ -336,6 +345,7 @@ async function fetchLatestNote(id: string): Promise<void> {
 
 function closeEditor(): void {
   const id = editBase?.id;
+  lateNote = null;
   const trigger = editTrigger;
   editDialog.close();
   editBase = null;
@@ -365,7 +375,7 @@ function noteCard(note: ArchiveNote, historyOpen?: boolean): HTMLLIElement {
   edit.id = "edit-" + note.id;
   edit.type = "button";
   edit.className = "quiet";
-  edit.textContent = "Edit";
+  edit.textContent = note.sessionId === active?.id ? "Edit" : note.imageId ? "Correct caption" : "Correct note";
   edit.addEventListener("click", () => openEditor(note, edit));
   row.append(meta);
   if (note.imageId) {
@@ -413,12 +423,42 @@ function noteCard(note: ArchiveNote, historyOpen?: boolean): HTMLLIElement {
   return row;
 }
 
+function amendmentCard(change: import("./contracts").AmendmentResult): HTMLLIElement {
+  const row = document.createElement("li");
+  const meta = document.createElement("div");
+  meta.className = "note-meta";
+  const kind = change.kind === "correction" ? "Correction" : "Late note";
+  meta.append(change.sessionTitle + " · " + kind + " · ", amendmentTime(change.occurredAt, change.utcOffsetMinutes));
+  row.append(meta);
+  for (const text of [change.originalBody === null ? null : "Original: " + (change.originalBody || "(no caption)"),
+    change.body || "(no caption)", change.reason && "Reason: " + change.reason]) {
+    if (text === null) continue;
+    const line = document.createElement("p");
+    line.className = "note-text";
+    line.textContent = text;
+    row.append(line);
+  }
+  const open = document.createElement("button");
+  open.type = "button";
+  open.className = "quiet";
+  open.textContent = "Open " + kind.toLowerCase();
+  open.addEventListener("click", () => {
+    sessionFilter.value = change.sessionId;
+    timeline?.revealOnUpdate(change.sessionId, change.id);
+    resetPage();
+  });
+  row.append(open);
+  return row;
+}
+
 async function refresh(phaseOnly = false): Promise<void> {
   if (!phaseOnly) notesPending = true;
   const generation = ++reading;
   try {
     const query = panel ? "" : searchField.value.trim();
+    const changes = archiveView.value === "amendments";
     const result = await api.snapshot(panel ? "" : { search: query, sessionId: sessionFilter.value || null,
+      view: changes ? "amendments" : "notes", amendmentDate: changes && amendmentDate.value || undefined,
       page: pageNumber, pageSize: Number(sizeField.value) });
     if (generation !== reading) return;
     if (!result.ok) { showStatus(result.error, true); return; }
@@ -439,6 +479,7 @@ async function refresh(phaseOnly = false): Promise<void> {
       element("phase-name").textContent = active.phase ? labels[active.phase] : "Phase unknown";
       phaseButton.textContent = active.phase === "break" ? "End early" : active.phase === "focus" ? "Pause" : "Resume focus";
     }
+    if (editDialog.open) updateEditControls();
     if (panel || !notesPending) return;
     notesPending = false;
     const page = result.value.archivePage!;
@@ -448,9 +489,11 @@ async function refresh(phaseOnly = false): Promise<void> {
       new Option(s.title + " · " + new Date(s.startedAt).toLocaleString(), s.id)));
     sessionFilter.value = selected;
     const finished = page.sessions.filter(session => session.id !== active?.id);
-    void timeline?.update(finished.some(session => session.id === selected) ? selected : null, finished.length > 0);
+    const finishedSelection = finished.some(session => session.id === selected);
+    addLate.hidden = !finishedSelection;
+    void timeline?.update(finishedSelection ? selected : null, finished.length > 0);
     element("pages").hidden = page.pages <= 1;
-    element("page-count").textContent = `Page ${page.page} of ${page.pages} · ${page.total} notes`;
+    element("page-count").textContent = `Page ${page.page} of ${page.pages} · ${page.total} ${changes ? "changes" : "notes"}`;
     prevPage.disabled = page.page <= 1;
     nextPage.disabled = page.page >= page.pages;
     const list = element("notes");
@@ -462,11 +505,11 @@ async function refresh(phaseOnly = false): Promise<void> {
       });
     }
     lastRenderedQuery = query;
-    const cards = result.value.notes.map(note => noteCard(note, expanded.get(note.id)));
+    const cards = result.value.amendments?.map(amendmentCard) ?? result.value.notes.map(note => noteCard(note, expanded.get(note.id)));
     list.replaceChildren(...cards);
     const empty = element("empty");
     empty.hidden = cards.length !== 0;
-    empty.textContent = searchField.value.trim() || selected ? "No matching notes." : "Saved notes will appear here.";
+    empty.textContent = changes ? "No matching changes after finish." : searchField.value.trim() || selected ? "No matching notes." : "Saved notes will appear here.";
   } catch {
     if (generation === reading) showStatus("Could not load the archive. Reopen the window to retry.", true);
   }
@@ -483,6 +526,19 @@ async function apply(action: Promise<import("./contracts").Reply<void>>): Promis
   }
 }
 
+addLate.addEventListener("click", () => {
+  if (!sessionFilter.value || addLate.hidden) return;
+  lateNote = { sessionId: sessionFilter.value, id: crypto.randomUUID() };
+  editTrigger = addLate;
+  element("edit-heading").textContent = "Add late note";
+  element("edit-context").textContent = sessionFilter.selectedOptions[0].text;
+  element("edit-conflict").hidden = true;
+  element("edit-error").textContent = "";
+  editField.value = editReason.value = "";
+  updateEditControls();
+  editDialog.showModal();
+  editField.focus();
+});
 editField.addEventListener("input", updateEditControls);
 element("cancel-edit").addEventListener("click", closeEditor);
 editDialog.addEventListener("cancel", event => {
@@ -500,23 +556,22 @@ element("review-edit").addEventListener("click", () => {
 });
 editForm.addEventListener("submit", async event => {
   event.preventDefault();
-  if (!editBase || editSubmit.disabled) return;
+  if ((!editBase && !lateNote) || editSubmit.disabled) return;
   editSaving = true;
   updateEditControls();
   element("edit-error").textContent = "";
   try {
-    const result = await api.editNote({
-      id: editBase.id,
-      body: editField.value,
-      expectedUpdatedAt: editBase.updatedAt,
-    });
+    const reason = editReason.value.trim() || undefined;
+    const result = lateNote ? await api.addLateNote({ ...lateNote, body: editField.value, reason })
+      : await api.editNote({ id: editBase!.id, sessionId: editBase!.sessionId, body: editField.value,
+          expectedUpdatedAt: editBase!.updatedAt, reason });
     if (!result.ok) {
       element("edit-error").textContent = result.error;
       await refresh();
-      await fetchLatestNote(editBase.id);
+      if (editBase) await fetchLatestNote(editBase.id);
       return;
     }
-    showStatus("Note saved.");
+    showStatus(lateNote ? "Late note saved." : "Note saved.");
     await refresh();
     closeEditor();
   } catch {
@@ -701,6 +756,11 @@ element("switch").addEventListener("click", () => { void apply(api.show(panel ? 
 function resetPage(): void { pageNumber = 1; void refresh(); }
 searchField.addEventListener("input", resetPage);
 sessionFilter.addEventListener("change", resetPage);
+archiveView.addEventListener("change", () => {
+  element("date-filter").hidden = archiveView.value !== "amendments";
+  resetPage();
+});
+amendmentDate.addEventListener("change", resetPage);
 sizeField.addEventListener("change", resetPage);
 function turnPage(direction: number): void {
   prevPage.disabled = nextPage.disabled = true;

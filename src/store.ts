@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import type { ArchiveQuery, BreakEndReason, BreakRequest, DraftInput, Note, NoteDraft, NoteVersion, PhaseChange, PhaseTarget, PhaseTotals, Session, SessionEvent, SessionEventData, SessionEventPage, Snapshot, SleepInterruption, UnobservedInterruption, UnverifiedTime } from "./contracts";
+import type { AmendmentLink, AmendmentResult, ArchiveQuery, BreakEndReason, BreakRequest, DraftInput, Note, NoteDraft, NoteVersion, PhaseChange, PhaseTarget, PhaseTotals, Session, SessionEvent, SessionEventData, SessionEventPage, Snapshot, SleepInterruption, UnobservedInterruption, UnverifiedTime } from "./contracts";
 import { saveMigrationSnapshot } from "./migration-snapshot";
 import { migrateSessionEvents, phaseEventKinds } from "./session-events";
 import type { PreparedImage } from "./note-image";
@@ -13,6 +13,7 @@ export const HEARTBEAT_MS = 15_000;
 const GAP_MS = 2 * HEARTBEAT_MS;
 
 type CheckpointSource = "transition" | "heartbeat" | "quit" | "suspend";
+type PageOptions = Omit<ArchiveQuery, "search">;
 type Observation = { at: Date; now: number };
 
 interface Checkpoint {
@@ -40,6 +41,10 @@ function textField(raw: unknown, name: string, maxLength: number, allowEmpty = f
     throw new InputError(`Enter a valid ${name} (up to ${maxLength} characters).`);
   }
   return raw.trim();
+}
+
+function optionalReason(raw: unknown): string | undefined {
+  return raw === undefined ? undefined : textField(raw, "reason", 2000, true) || undefined;
 }
 
 function caseFold(value: string): string {
@@ -576,7 +581,12 @@ export class Store {
     if (typeof page !== "number" || !Number.isSafeInteger(page) || page < 1 ||
         typeof pageSize !== "number" || ![10, 20, 50, 100].includes(pageSize)) throw new InputError("Invalid archive page.");
     const sessionId = options.sessionId == null ? null : uuid(options.sessionId);
-    return this.transaction("read", () => this.readSnapshot(query, { page, pageSize, sessionId }));
+    const { view = "notes", amendmentDate } = options;
+    if (view !== "notes" && view !== "amendments") throw new InputError("Invalid archive view.");
+    if (amendmentDate !== undefined && (typeof amendmentDate !== "string" ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(amendmentDate) || !Number.isFinite(Date.parse(amendmentDate)) ||
+        new Date(amendmentDate).toISOString().slice(0, 10) !== amendmentDate)) throw new InputError("Invalid change date.");
+    return this.transaction("read", () => this.readSnapshot(query, { page, pageSize, sessionId, view, amendmentDate }));
   }
 
   note(rawId: unknown): Note {
@@ -600,8 +610,67 @@ export class Store {
     });
   }
 
-  private readSnapshot(query: string, options?: Omit<ArchiveQuery, "search">): Snapshot {
+  private readSnapshot(query: string, options?: PageOptions): Snapshot {
     const term = caseFold(query);
+    const archive = options?.view === "amendments" ? this.readAmendments(term, options) : this.readNotes(term, options);
+    const active = this.active();
+    const now = this.sleep?.suspended.now ?? Math.floor(this.monotonicNow());
+    const deadline = this.breakDeadline(active, now);
+    const origin = this.clockOrigin;
+    const unverified = active ? this.unverifiedTime(active.id) : undefined;
+    const clock = active && origin?.sessionId === active.id ? {
+      ...this.phaseTotals(active, Math.min(now, deadline ?? now)),
+      totalMs: (origin.recoveredMinimumMs ?? 0) + now - origin.monotonicMs + (unverified?.knownMs ?? 0),
+      ...(unverified && { unverified }),
+      ...(this.sleep && { frozen: true }),
+      partial: origin.recoveredMinimumMs !== undefined,
+    } : null;
+    const draft = active ? this.readDraft(active.id) : null;
+    return { active, draft, clock, breakRemainingMs: deadline === null ? null : Math.max(0, deadline - now), ...archive };
+  }
+
+  private archivePage(fromWhere: string, params: Record<string, string>, options: PageOptions) {
+    const total = Number(this.db.prepare(`SELECT count(*) AS n ${fromWhere}`).get(params)!.n);
+    const pages = Math.max(1, Math.ceil(total / options.pageSize));
+    const page = Math.min(options.page, pages);
+    const sessions = this.db.prepare("SELECT id, title, started_at AS startedAt FROM sessions ORDER BY rowid DESC")
+      .all() as unknown as { id: string; title: string; startedAt: string }[];
+    return { total, page, pages, sessions };
+  }
+
+  private readAmendments(term: string, options: PageOptions) {
+    // Use the finish sequence so older edits without an explicit amendment payload are discoverable too.
+    const source = `FROM sessions s JOIN session_events f ON f.session_id = s.id AND f.kind = 'session.finished'
+      JOIN session_events e ON e.session_id = s.id AND e.sequence > f.sequence`;
+    let conditions = `WHERE e.kind IN ('note.added', 'note.edited') AND ($term = ''
+      OR instr(unicode_lower(json_extract(e.payload, '$.body')), $term) > 0
+      OR instr(unicode_lower(json_extract(e.payload, '$.amendment.reason')), $term) > 0
+      OR instr(unicode_lower(s.title), $term) > 0)`;
+    const params: Record<string, string> = { term };
+    if (options.sessionId) {
+      conditions += " AND s.id = $sessionId";
+      params.sessionId = options.sessionId;
+    }
+    if (options.amendmentDate) {
+      conditions += " AND date(e.occurred_at, printf('%+d minutes', coalesce(e.utc_offset_minutes, 0))) = $day";
+      params.day = options.amendmentDate;
+    }
+    const archivePage = this.archivePage(source + " " + conditions, params, options);
+    const amendments = this.db.prepare(`
+      SELECT e.id, s.id AS sessionId, s.title AS sessionTitle, e.sequence, e.occurred_at AS occurredAt,
+        e.utc_offset_minutes AS utcOffsetMinutes, CASE e.kind WHEN 'note.edited' THEN 'correction' ELSE 'late-note' END AS kind,
+        json_extract(e.payload, '$.body') AS body, json_extract(e.payload, '$.amendment.reason') AS reason,
+        json_extract(original.payload, '$.body') AS originalBody
+      ${source} LEFT JOIN session_events original ON e.kind = 'note.edited' AND original.session_id = s.id
+        AND original.id = coalesce(json_extract(e.payload, '$.amendment.originalEventId'), json_extract(e.payload, '$.noteId'))
+        AND original.kind = 'note.added'
+      ${conditions} ORDER BY e.occurred_at DESC, e.rowid DESC LIMIT ? OFFSET ?
+    `).all(params, options.pageSize, (archivePage.page - 1) * options.pageSize) as unknown as AmendmentResult[];
+    return { notes: [], amendments, archivePage };
+  }
+
+  private readNotes(term: string, options?: PageOptions) {
+    const source = "FROM notes n JOIN sessions s ON s.id = n.session_id";
     const conditions = `WHERE ($term = '' OR instr(unicode_lower(n.body), $term) > 0
       OR instr(unicode_lower(s.title), $term) > 0
       OR EXISTS (SELECT 1 FROM note_versions v
@@ -609,26 +678,16 @@ export class Store {
       (options?.sessionId ? " AND n.session_id = $sessionId" : "");
     const params: Record<string, string> = { term };
     if (options?.sessionId) params.sessionId = options.sessionId;
-    let archivePage: Snapshot["archivePage"];
-    let offset = 0;
-    if (options) {
-      const total = Number(this.db.prepare(`SELECT count(*) AS n FROM notes n JOIN sessions s ON s.id = n.session_id
-        ${conditions}`).get(params)!.n);
-      const pages = Math.max(1, Math.ceil(total / options.pageSize));
-      const page = Math.min(options.page, pages);
-      offset = (page - 1) * options.pageSize;
-      const sessions = this.db.prepare("SELECT id, title, started_at AS startedAt FROM sessions ORDER BY rowid DESC")
-        .all() as unknown as { id: string; title: string; startedAt: string }[];
-      archivePage = { total, page, pages, sessions };
-    }
+    const archivePage = options && this.archivePage(source + " " + conditions, params, options);
+    const pageSize = options?.pageSize ?? 100;
+    const offset = ((archivePage?.page ?? 1) - 1) * pageSize;
     const rows = this.db.prepare(`
       SELECT n.id, i.id AS imageId, n.session_id AS sessionId, s.title AS sessionTitle, n.body,
         n.created_at AS createdAt, COALESCE(n.updated_at, n.created_at) AS updatedAt,
         ($term <> '' AND instr(unicode_lower(n.body), $term) > 0) AS currentMatchesSearch
-      FROM notes n JOIN sessions s ON s.id = n.session_id
-      LEFT JOIN note_images i ON i.note_id = n.id
+      ${source} LEFT JOIN note_images i ON i.note_id = n.id
       ${conditions} ORDER BY n.rowid DESC LIMIT ? OFFSET ?
-    `).all(params, options?.pageSize ?? 100, offset);
+    `).all(params, pageSize, offset);
     const noteRows = rows as unknown as (Omit<Note, "versions"> & { currentMatchesSearch: number })[];
     const notes: Note[] = [];
     if (noteRows.length) {
@@ -655,20 +714,7 @@ export class Store {
         notes.push({ ...note, versions: [current, ...(byNote.get(note.id) ?? [])] });
       }
     }
-    const active = this.active();
-    const now = this.sleep?.suspended.now ?? Math.floor(this.monotonicNow());
-    const deadline = this.breakDeadline(active, now);
-    const origin = this.clockOrigin;
-    const unverified = active ? this.unverifiedTime(active.id) : undefined;
-    const clock = active && origin?.sessionId === active.id ? {
-      ...this.phaseTotals(active, Math.min(now, deadline ?? now)),
-      totalMs: (origin.recoveredMinimumMs ?? 0) + now - origin.monotonicMs + (unverified?.knownMs ?? 0),
-      ...(unverified && { unverified }),
-      ...(this.sleep && { frozen: true }),
-      partial: origin.recoveredMinimumMs !== undefined,
-    } : null;
-    const draft = active ? this.readDraft(active.id) : null;
-    return { active, draft, clock, breakRemainingMs: deadline === null ? null : Math.max(0, deadline - now), notes, archivePage };
+    return { notes, archivePage };
   }
 
   start(rawTitle: unknown): void {
@@ -840,10 +886,36 @@ export class Store {
       active!.phase, elapsedMs);
   }
 
+  addLateNote(raw: unknown): void {
+    if (!raw || typeof raw !== "object") throw new InputError("Enter a late note first.");
+    const fields = raw as Record<string, unknown>;
+    const id = uuid(fields.id);
+    const sessionId = uuid(fields.sessionId);
+    const body = textField(fields.body, "late note", 16000);
+    const reason = optionalReason(fields.reason);
+    this.transaction("write", () => {
+      const session = this.db.prepare("SELECT finished_at FROM sessions WHERE id = ?").get(sessionId);
+      if (!session?.finished_at) throw new InputError("Choose a finished session for a late note.");
+      const prior = this.db.prepare(`SELECT session_id, kind, json_extract(payload, '$.amendment.kind') AS amendment,
+        json_extract(payload, '$.body') AS body, json_extract(payload, '$.amendment.reason') AS reason
+        FROM session_events WHERE id = ?`).get(id);
+      if (prior) {
+        if (prior.session_id === sessionId && prior.kind === "note.added" && prior.amendment === "late-note" &&
+            prior.body === body && prior.reason === (reason ?? null)) return;
+        throw new InputError("This ID already belongs to a different entry.");
+      }
+      this.appendEvent(id, sessionId, new Date(), {
+        kind: "note.added", payload: { noteId: id, body, amendment: { kind: "late-note", reason } },
+      }, "finished", null);
+    });
+  }
+
   editNote(raw: unknown): void {
     if (!raw || typeof raw !== "object") throw new InputError("Enter a note first.");
     const fields = raw as Record<string, unknown>;
     const id = uuid(fields.id);
+    const targetSession = fields.sessionId === undefined ? undefined : uuid(fields.sessionId);
+    const reason = optionalReason(fields.reason);
     const expectedUpdatedAt = textField(fields.expectedUpdatedAt, "note version", 40);
 
     this.writeTimed((active, now, at) => {
@@ -851,10 +923,19 @@ export class Store {
         SELECT n.body, n.created_at, n.updated_at, n.session_id, s.finished_at, i.id AS imageId
         FROM notes n JOIN sessions s ON s.id = n.session_id LEFT JOIN note_images i ON i.note_id = n.id WHERE n.id = ?
       `).get(id);
-      if (!existing) throw new InputError("This note is unavailable.");
+      if (!existing || (targetSession && targetSession !== existing.session_id)) throw new InputError("This note is unavailable in that session.");
+      if (reason && !existing.finished_at) throw new InputError("Reasons apply to corrections after a session finishes.");
       const body = textField(fields.body, "note", 16000, existing.imageId !== null);
       const currentVersion = existing.updated_at ?? existing.created_at;
-      if (existing.body === body) return;
+      if (existing.body === body) {
+        if (reason) {
+          const previous = this.db.prepare(`SELECT json_extract(payload, '$.amendment.reason') AS reason
+            FROM session_events WHERE session_id = ? AND kind = 'note.edited' AND json_extract(payload, '$.noteId') = ?
+            ORDER BY sequence DESC LIMIT 1`).get(existing.session_id, id);
+          if (previous?.reason !== reason) throw new InputError("Change the note text to save a correction with a reason.");
+        }
+        return;
+      }
       if (currentVersion !== expectedUpdatedAt) {
         throw new InputError("This note changed elsewhere. Reload it before saving your edit.");
       }
@@ -868,8 +949,9 @@ export class Store {
       const sessionId = existing.session_id as string;
       const elapsedMs = existing.finished_at ? null : this.elapsed(sessionId, now);
       const phase = existing.finished_at ? "finished" : active!.phase;
+      const amendment: AmendmentLink | undefined = existing.finished_at ? { kind: "correction", originalEventId: id, reason } : undefined;
       this.appendEvent(id + ":edit:" + previous.lastInsertRowid, sessionId, at,
-        { kind: "note.edited", payload: { noteId: id, body } }, phase, elapsedMs);
+        { kind: "note.edited", payload: { noteId: id, body, amendment } }, phase, elapsedMs);
     });
   }
 

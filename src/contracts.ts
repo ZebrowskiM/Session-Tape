@@ -72,12 +72,30 @@ export interface NoteVersion {
   matchesSearch?: boolean;
 }
 
+export type AmendmentLink =
+  | { kind: "correction"; originalEventId: string; reason?: string }
+  | { kind: "late-note"; reason?: string };
+
+export interface AmendmentResult {
+  id: string;
+  sessionId: string;
+  sessionTitle: string;
+  sequence: number;
+  kind: AmendmentLink["kind"];
+  occurredAt: string;
+  utcOffsetMinutes: number | null;
+  body: string;
+  reason: string | null;
+  originalBody: string | null;
+}
+
 export interface Snapshot {
   active: Session | null;
   draft: NoteDraft | null;
   clock: SessionClock | null;
   breakRemainingMs: number | null;
   notes: Note[];
+  amendments?: AmendmentResult[];
   archivePage?: {
     page: number; pages: number; total: number;
     sessions: { id: string; title: string; startedAt: string }[];
@@ -86,6 +104,8 @@ export interface Snapshot {
 
 export interface ArchiveQuery {
   search: string;
+  view?: "notes" | "amendments";
+  amendmentDate?: string;
   sessionId?: string | null;
   page: number;
   pageSize: number;
@@ -104,7 +124,7 @@ export type SessionEventData =
       startSequence: number; reason: BreakEndReason; effectiveAt: string; processedAt: string;
     } }
   | { kind: "session.finished"; payload: (HistoricalTotals & { unverified?: UnverifiedTime }) | Record<string, never> }
-  | { kind: "note.added" | "note.edited"; payload: { noteId: string; body: string; imageId?: string } };
+  | { kind: "note.added" | "note.edited"; payload: { noteId: string; body: string; imageId?: string; amendment?: AmendmentLink } };
 
 export type SessionEvent = SessionEventData & {
   id: string;
@@ -155,7 +175,16 @@ export interface DraftInput {
   body: string;
 }
 
+export interface LateNoteInput {
+  id: string;
+  sessionId: string;
+  body: string;
+  reason?: string;
+}
+
 export interface NoteEditInput {
+  sessionId?: string;
+  reason?: string;
   id: string;
   body: string;
   expectedUpdatedAt: string;
@@ -178,6 +207,7 @@ export interface SessionTape {
   addNote(note: NoteInput): Promise<Reply<void>>;
   readDraft(sessionId: string): Promise<Reply<NoteDraft>>;
   saveDraft(input: DraftInput): Promise<Reply<NoteDraft>>;
+  addLateNote(note: LateNoteInput): Promise<Reply<void>>;
   editNote(note: NoteEditInput): Promise<Reply<void>>;
   show(view: View | "mini"): Promise<Reply<void>>;
   hidePanel(): Promise<Reply<void>>;

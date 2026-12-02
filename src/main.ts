@@ -248,6 +248,7 @@ if (!app.requestSingleInstanceLock()) {
       db.addNote(note, draft && draft.sessionId === fields.sessionId ? draft.image : undefined);
       if (draft && fields.imageId === draft.image.id) draftImages.delete(win);
     }, "archive");
+    register("note:late", note => db.addLateNote(note), "archive");
     register("note:edit", note => db.editNote(note), "archive");
     register("window:show", view => {
       if (view !== "archive" && view !== "panel" && view !== "mini") throw new InputError("Unknown window.");

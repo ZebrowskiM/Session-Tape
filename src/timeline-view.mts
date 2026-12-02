@@ -1,5 +1,5 @@
 import type { Reply, SessionEvent, SessionEventPage } from "./contracts";
-import { element } from "./dom.mjs";
+import { amendmentTime, element } from "./dom.mjs";
 import { buildTimeline, Playback } from "./timeline.mjs";
 
 const labels = {
@@ -35,6 +35,7 @@ export function sessionTimeline(openImage: (id: string) => void) {
   const body = element("timeline-entry");
   let selected: string | null = null;
   let request = 0;
+  let target: { sessionId: string; eventId: string } | null = null;
   let afterSequence = 0;
   let playback: Playback | null = null;
   const originalNotes = new Map<string, number>();
@@ -113,7 +114,7 @@ export function sessionTimeline(openImage: (id: string) => void) {
       button.className = "quiet";
       button.tabIndex = -1;
       button.dataset.index = String(index);
-      if (marker.event.kind === "note.added") originalNotes.set(marker.event.payload.noteId, index);
+      if (marker.event.kind === "note.added") originalNotes.set(marker.event.id, index);
       const title = label(marker.event);
       const approx = marker.event.elapsedMs === null ? "≈" : "";
       button.textContent = title + " · " + approx + elapsed(marker.offset);
@@ -155,17 +156,30 @@ export function sessionTimeline(openImage: (id: string) => void) {
     const list = later.querySelector("ol")!;
     for (const event of changes) {
       const item = document.createElement("li");
-      const date = document.createElement("time");
-      date.dateTime = event.occurredAt;
-      date.textContent = new Date(event.occurredAt).toLocaleString();
-      item.append(date, " · " + label(event));
+      item.id = "change-" + event.id;
+      item.tabIndex = -1;
+      item.append(amendmentTime(event.occurredAt, event.utcOffsetMinutes));
       if (event.kind === "note.edited" || event.kind === "note.added") {
+        item.append(event.kind === "note.edited" ? " · Correction" : " · Late note");
         const text = document.createElement("p");
         text.className = "note-text";
-        text.textContent = event.payload.body;
+        text.textContent = event.payload.body || "(no caption)";
         item.append(text);
-        const original = originalNotes.get(event.payload.noteId);
+        const reason = event.payload.amendment?.reason;
+        if (reason) {
+          const detail = document.createElement("p");
+          detail.className = "note-text";
+          detail.textContent = "Reason: " + reason;
+          item.append(detail);
+        }
+        const link = event.payload.amendment;
+        const originalId = link?.kind === "correction" ? link.originalEventId : event.payload.noteId;
+        const original = event.kind === "note.edited" ? originalNotes.get(originalId) : undefined;
         if (original !== undefined) {
+          const originalText = document.createElement("p");
+          originalText.className = "note-text";
+          originalText.textContent = "Original: " + (playback?.markers[original].entry?.body || "(no caption)");
+          item.append(originalText);
           const jump = document.createElement("button");
           jump.type = "button";
           jump.className = "quiet";
@@ -181,6 +195,7 @@ export function sessionTimeline(openImage: (id: string) => void) {
 
   async function update(id: string | null, hasFinishedSessions: boolean): Promise<void> {
     const generation = ++request;
+    if (target && id !== target.sessionId) target = null;
     section.hidden = !hasFinishedSessions;
     if (id !== selected) {
       cancelAnimationFrame(animation);
@@ -216,6 +231,14 @@ export function sessionTimeline(openImage: (id: string) => void) {
       else renderOriginal(events);
       afterSequence = events.at(-1)?.sequence ?? afterSequence;
       status.textContent = "";
+      if (target) {
+        const item = document.getElementById("change-" + target.eventId);
+        if (item) {
+          later.open = true;
+          item.focus();
+          target = null;
+        }
+      }
     } catch (error) {
       if (generation !== request) return;
       status.textContent = error instanceof Error ? error.message : "Could not load the timeline.";
@@ -223,5 +246,5 @@ export function sessionTimeline(openImage: (id: string) => void) {
     }
   }
   retry.addEventListener("click", () => { void update(selected, true); });
-  return { update };
+  return { update, revealOnUpdate(sessionId: string, eventId: string) { target = { sessionId, eventId }; } };
 }

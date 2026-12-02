@@ -338,7 +338,8 @@ test("live event order and original IDs survive reopen, edits after finish and s
     assert.equal(events[2].elapsedMs, null);
     assert.equal(events[3].phase, "finished");
     assert.equal(events[3].elapsedMs, null);
-    assert.deepEqual(events[3].payload, { noteId: note.id, body: edit.body });
+    assert.deepEqual(events[3].payload, { noteId: note.id, body: edit.body,
+      amendment: { kind: "correction", originalEventId: note.id } });
     assert.ok(events.every(e => e.payloadVersion === 1 && e.sequenceSource === "recorded"));
     db.close();
     db = new Store(path);
