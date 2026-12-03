@@ -236,8 +236,11 @@ export function sessionTimeline(openImage: (id: string) => void) {
         if (item) {
           later.open = true;
           item.focus();
-          target = null;
+        } else {
+          const index = playback?.markers.findIndex(marker => marker.event.id === target?.eventId) ?? -1;
+          if (index >= 0) focusMarker(index);
         }
+        target = null;
       }
     } catch (error) {
       if (generation !== request) return;

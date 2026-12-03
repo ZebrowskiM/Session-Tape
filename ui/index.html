@@ -23,6 +23,7 @@
         <div class="row"><input id="title" maxlength="120" placeholder="Session title" required><button>Start</button></div>
       </form>
       <div id="session" hidden>
+        <button type="button" id="active-return" class="quiet" hidden>Back to search results</button>
         <div class="session-head"><h2 id="session-name"></h2><button type="button" id="finish" class="quiet">Finish session</button></div>
         <dl class="session-clocks" aria-label="Session times">
           <div><dt>Focus</dt><dd id="focus-time">—</dd></div>
@@ -64,25 +65,34 @@
       </form>
     </section>
     <p id="status" role="status" aria-live="polite"></p>
-    <section id="archive" aria-label="Saved notes">
-      <div class="archive-head"><h2>Saved notes</h2><label class="sr-only" for="search">Search the selected archive view</label>
+    <section id="archive" aria-label="Browse archive">
+      <div class="archive-head"><h2>Browse archive</h2><label class="sr-only" for="search">Search the selected archive view</label>
       <input id="search" maxlength="200" type="search" placeholder="Search notes and sessions"></div>
       <div class="archive-filters">
-        <div class="archive-view"><label for="archive-view">Show</label> <select id="archive-view"><option value="notes">Saved notes</option><option value="amendments">Changes after finish</option></select></div>
+        <div class="archive-view"><label for="archive-view">Show</label> <select id="archive-view"><option value="notes">Notes</option><option value="sessions">Sessions</option><option value="amendments">Changes after finish</option></select></div>
         <label>Session <select id="session-filter"><option value="">All sessions</option></select></label>
-        <label id="date-filter" hidden>Change date <input type="date" id="amendment-date"></label>
+        <label id="type-filter">Entry type <select id="entry-type"><option value="all">All types</option>
+          <option value="note">Text notes</option><option value="caption">Image captions</option>
+          <option value="correction">Corrections</option><option value="late-note">Late notes</option></select></label>
+        <label>From <input type="date" id="date-from"></label>
+        <label>Through <input type="date" id="date-to"></label>
+        <label>Time zone <select id="date-zone"><option value="recorded">Recorded offset</option>
+          <option value="local" id="local-zone">Local</option><option value="utc">UTC</option></select></label>
         <label>Items per page <select id="page-size"><option>10</option><option>20</option><option>50</option><option>100</option></select></label>
       </div>
       <button type="button" id="add-late" class="quiet" hidden>Add late note</button>
+      <p class="note-meta" id="result-count" role="status"></p>
       <ol id="notes"></ol><p id="empty" hidden></p>
       <nav id="pages" aria-label="Archive pages" hidden>
         <button type="button" id="prev-page" class="quiet" aria-label="Previous page">←</button>
         <span id="page-count" aria-live="polite"></span>
         <button type="button" id="next-page" class="quiet" aria-label="Next page">→</button>
       </nav>
+      <details><summary>Search index</summary><button type="button" id="rebuild-search" class="quiet">Rebuild search index</button></details>
     </section>
     <section id="timeline" aria-labelledby="timeline-heading" hidden>
       <h2 id="timeline-heading">Session timeline</h2>
+      <button type="button" id="return-results" class="quiet" hidden>Back to search results</button>
       <p id="timeline-status" role="status"></p>
       <button type="button" id="timeline-retry" class="quiet" hidden>Retry timeline</button>
       <div id="timeline-player" hidden>
@@ -107,6 +117,11 @@
       </div>
     </section>
   </main>
+  <dialog id="search-detail" aria-labelledby="detail-heading">
+    <h2 id="detail-heading"></h2><p id="detail-meta" class="note-meta"></p><p id="detail-body" class="note-text"></p>
+    <img id="detail-image" alt="Image recorded with this entry" hidden>
+    <form method="dialog"><button>Back to search results</button></form>
+  </dialog>
   <dialog id="finish-dialog" aria-labelledby="finish-heading">
     <h2 id="finish-heading">Finish with this draft?</h2>
     <p id="finish-text"></p>

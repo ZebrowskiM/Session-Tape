@@ -209,6 +209,7 @@ if (!app.requestSingleInstanceLock()) {
     scheduleBreak(db);
     session.defaultSession.setPermissionRequestHandler((_contents, _permission, respond) => respond(false));
     session.defaultSession.setPermissionCheckHandler(() => false);
+    register("archive:rebuild-search", () => db.rebuildSearch(), "archive");
     register("archive:snapshot", query => db.snapshot(query));
     register("note:read", id => db.note(id));
     register("session:events", query => db.sessionEvents(query));

@@ -107,3 +107,7 @@ button:disabled { opacity: .55; cursor: wait; }
 
 #edit-reason-field { margin-top: 10px; }
 #timeline-later li:focus { outline: 2px solid #976122; outline-offset: 2px; }
+
+#search-detail { max-width: min(40rem, 90vw); color: inherit; }
+#detail-image { max-width: 100%; max-height: 50vh; object-fit: contain; }
+#result-count { margin-bottom: 0; }

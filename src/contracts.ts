@@ -96,10 +96,35 @@ export interface Snapshot {
   breakRemainingMs: number | null;
   notes: Note[];
   amendments?: AmendmentResult[];
+  searchPage?: ArchiveSearchPage;
   archivePage?: {
     page: number; pages: number; total: number;
     sessions: { id: string; title: string; startedAt: string }[];
   };
+}
+
+export type SearchKind = "session" | "note" | "caption" | "correction" | "late-note";
+export interface SearchCursor { key: string; at: string; id: string; revision: number; page: number }
+export interface ArchiveSearchQuery {
+  view: "entries" | "sessions" | "changes";
+  search: string;
+  pageSize: number;
+  type?: Exclude<SearchKind, "session"> | "all";
+  zone?: "recorded" | "local" | "utc";
+  sessionId?: string | null;
+  from?: string;
+  to?: string;
+  cursor?: SearchCursor | null;
+}
+export interface SearchEvent {
+  id: string; sessionId: string; sessionTitle: string; noteId: string | null;
+  sequence: number; occurredAt: string; utcOffsetMinutes: number | null;
+  textMatched: number; originalBody: string | null;
+  kind: SearchKind; body: string; reason: string | null; imageId: string | null;
+}
+export interface ArchiveHit { id: string; at: string; events: SearchEvent[] }
+export interface ArchiveSearchPage {
+  hits: ArchiveHit[]; next: SearchCursor | null; reset: boolean; page: number; total: number;
 }
 
 export interface ArchiveQuery {
@@ -196,7 +221,8 @@ export type View = "archive" | "panel";
 export interface SessionTape {
   prepareImage(sessionId: string, bytes: Uint8Array): Promise<Reply<{ id: string; preview: string }>>;
   discardImage(id: string): Promise<Reply<void>>;
-  snapshot(query: string | ArchiveQuery): Promise<Reply<Snapshot>>;
+  rebuildSearch(): Promise<Reply<void>>;
+  snapshot(query: string | ArchiveQuery | ArchiveSearchQuery): Promise<Reply<Snapshot>>;
   note(id: string): Promise<Reply<Note>>;
   sessionEvents(query: SessionEventQuery): Promise<Reply<SessionEventPage>>;
   start(title: string): Promise<Reply<void>>;
