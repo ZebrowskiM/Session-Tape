@@ -4,6 +4,7 @@ import type { NoteDraft, SessionTape } from "./contracts";
 const bridge: SessionTape = {
   prepareImage: (sessionId, bytes) => ipcRenderer.invoke("image:prepare", { sessionId, bytes }),
   discardImage: id => ipcRenderer.invoke("image:discard", id),
+  rebuildSearch: () => ipcRenderer.invoke("archive:rebuild-search"),
   snapshot: query => ipcRenderer.invoke("archive:snapshot", query),
   note: id => ipcRenderer.invoke("note:read", id),
   sessionEvents: query => ipcRenderer.invoke("session:events", query),

@@ -587,7 +587,7 @@ test("fresh, current and unsupported newer profiles do not produce upgrade copie
   new Store(path).close();
   new Store(path).close();
   const newer = new DatabaseSync(path);
-  try { newer.exec("PRAGMA user_version = 11"); } finally { newer.close(); }
+  try { newer.exec("PRAGMA user_version = 12"); } finally { newer.close(); }
   assert.throws(() => new Store(path), /different version/);
   assert.deepEqual(readdirSync(dirname(path)), ["session-tape.sqlite"]);
 });
@@ -829,7 +829,7 @@ test("v3 repair changes only reconstructed order and enforces the event vocabula
       assert.deepEqual(fixed.at(-1), original.at(-1));
       assert.throws(() => raw.exec("UPDATE session_events SET phase='unexpected'"), /CHECK constraint failed/);
       assert.throws(() => raw.exec("UPDATE session_events SET kind='unexpected'"), /CHECK constraint failed/);
-      assert.equal(raw.prepare("PRAGMA user_version").get().user_version, 10);
+      assert.equal(raw.prepare("PRAGMA user_version").get().user_version, 11);
     } finally { raw.close(); }
   } finally { db.close(); }
   const reopened = new Store(path);

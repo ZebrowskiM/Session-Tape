@@ -1,13 +1,14 @@
+import { indexArchiveEvent, rebuildArchiveIndex, searchArchive, searchFold } from "./archive-search";
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import type { AmendmentLink, AmendmentResult, ArchiveQuery, BreakEndReason, BreakRequest, DraftInput, Note, NoteDraft, NoteVersion, PhaseChange, PhaseTarget, PhaseTotals, Session, SessionEvent, SessionEventData, SessionEventPage, Snapshot, SleepInterruption, UnobservedInterruption, UnverifiedTime } from "./contracts";
+import type { AmendmentLink, AmendmentResult, ArchiveQuery, ArchiveSearchQuery, BreakEndReason, BreakRequest, DraftInput, Note, NoteDraft, NoteVersion, PhaseChange, PhaseTarget, PhaseTotals, Session, SessionEvent, SessionEventData, SessionEventPage, Snapshot, SleepInterruption, UnobservedInterruption, UnverifiedTime } from "./contracts";
 import { saveMigrationSnapshot } from "./migration-snapshot";
 import { migrateSessionEvents, phaseEventKinds } from "./session-events";
 import type { PreparedImage } from "./note-image";
 import { InputError } from "./input-error";
 export { InputError } from "./input-error";
 
-const CURRENT_SCHEMA_VERSION = 10;
+const CURRENT_SCHEMA_VERSION = 11;
 const EVENT_PAGE_SIZE = 100;
 export const HEARTBEAT_MS = 15_000;
 const GAP_MS = 2 * HEARTBEAT_MS;
@@ -97,6 +98,7 @@ export class Store {
               private readonly clockOwner?: { onPhaseChange(): void }) {
     this.db = new DatabaseSync(path);
     try {
+      this.db.function("search_fold", { deterministic: true }, value => searchFold(String(value)));
       this.db.function("unicode_lower", { deterministic: true }, value =>
         typeof value === "string" ? caseFold(value) : value);
       this.db.exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;");
@@ -156,7 +158,10 @@ export class Store {
 
   private upgrade(): string | null {
     const schemaVersion = this.db.prepare("PRAGMA user_version");
-    if (schemaVersion.get()?.user_version === CURRENT_SCHEMA_VERSION) return null;
+    if (schemaVersion.get()?.user_version === CURRENT_SCHEMA_VERSION) {
+      if (!this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'archive_fts'").get()) this.rebuildSearch();
+      return null;
+    }
     let snapshotPath: string | undefined;
     try {
       this.db.exec("BEGIN IMMEDIATE");
@@ -239,6 +244,11 @@ export class Store {
           body TEXT NOT NULL
         ) STRICT;`);
         this.db.exec("PRAGMA user_version = 10");
+        version = 10;
+      }
+      if (version === 10) {
+        rebuildArchiveIndex(this.db);
+        this.db.exec("PRAGMA user_version = 11");
       } else if (version !== CURRENT_SCHEMA_VERSION) {
         throw new Error("This database was created by a different version of Session Tape.");
       }
@@ -283,6 +293,9 @@ export class Store {
       FROM session_events WHERE session_id = ? RETURNING sequence
     `).get(id, sessionId, at.toISOString(), -at.getTimezoneOffset(), elapsedMs, phase,
       event.kind, JSON.stringify(event.payload), sessionId);
+    if (event.kind === "session.started" || event.kind === "note.added" || event.kind === "note.edited") {
+      indexArchiveEvent(this.db, id);
+    }
     return row!.sequence as number;
   }
 
@@ -572,8 +585,30 @@ export class Store {
     if (row.gaps) return { knownMs: Number(row.known ?? 0), unknownIntervals: Number(row.unknown) };
   }
 
+  rebuildSearch(): void {
+    this.transaction("write", () => rebuildArchiveIndex(this.db));
+  }
+
   snapshot(rawQuery: unknown): Snapshot {
     this.checkContinuity();
+    if (rawQuery && typeof rawQuery === "object" && "view" in rawQuery &&
+        ["sessions", "entries", "changes"].includes(String(rawQuery.view))) {
+      return this.transaction("read", () => {
+        const query = rawQuery as ArchiveSearchQuery;
+        const searchPage = searchArchive(this.db, query);
+        const notes = searchPage.hits.filter(hit => ["note", "caption"].includes(hit.events[0].kind)).map(hit => {
+          const note = this.readNote(hit.id);
+          if (query.search.trim()) {
+            const bodies = new Set(hit.events.filter(event => event.textMatched).map(event => event.body));
+            for (const version of note.versions) version.matchesSearch = bodies.has(version.body);
+          }
+          return note;
+        });
+        const pages = Math.max(1, Math.ceil(searchPage.total / query.pageSize));
+        const archivePage = { pages, page: searchPage.page, total: searchPage.total, sessions: this.sessionOptions() };
+        return { ...this.currentState(), notes, archivePage, searchPage };
+      });
+    }
     const options = rawQuery && typeof rawQuery === "object" ? rawQuery as Partial<ArchiveQuery> : null;
     const query = textField(options ? options.search : rawQuery, "search term", 200, true);
     if (!options) return this.transaction("read", () => this.readSnapshot(query));
@@ -590,29 +625,34 @@ export class Store {
   }
 
   note(rawId: unknown): Note {
-    const id = uuid(rawId);
-    return this.transaction("read", () => {
-      const row = this.db.prepare(`
-        SELECT n.id, i.id AS imageId, n.session_id AS sessionId, s.title AS sessionTitle, n.body,
-          n.created_at AS createdAt, COALESCE(n.updated_at, n.created_at) AS updatedAt
-        FROM notes n JOIN sessions s ON s.id = n.session_id
-        LEFT JOIN note_images i ON i.note_id = n.id WHERE n.id = ?
-      `).get(id) as unknown as Omit<Note, "versions"> | undefined;
-      if (!row) throw new InputError("This note is unavailable.");
-      const history = this.db.prepare(`
-        SELECT body, saved_at AS savedAt FROM note_versions
-        WHERE note_id = ? ORDER BY id DESC
-      `).all(id) as unknown as NoteVersion[];
-      return {
-        ...row,
-        versions: [{ body: row.body, savedAt: row.updatedAt }, ...history],
-      };
-    });
+    return this.transaction("read", () => this.readNote(uuid(rawId)));
+  }
+
+  private readNote(id: string): Note {
+    const row = this.db.prepare(`
+      SELECT n.id, i.id AS imageId, n.session_id AS sessionId, s.title AS sessionTitle, n.body,
+        n.created_at AS createdAt, COALESCE(n.updated_at, n.created_at) AS updatedAt
+      FROM notes n JOIN sessions s ON s.id = n.session_id
+      LEFT JOIN note_images i ON i.note_id = n.id WHERE n.id = ?
+    `).get(id) as unknown as Omit<Note, "versions"> | undefined;
+    if (!row) throw new InputError("This note is unavailable.");
+    const history = this.db.prepare(`
+      SELECT body, saved_at AS savedAt FROM note_versions
+      WHERE note_id = ? ORDER BY id DESC
+    `).all(id) as unknown as NoteVersion[];
+    return {
+      ...row,
+      versions: [{ body: row.body, savedAt: row.updatedAt }, ...history],
+    };
   }
 
   private readSnapshot(query: string, options?: PageOptions): Snapshot {
     const term = caseFold(query);
     const archive = options?.view === "amendments" ? this.readAmendments(term, options) : this.readNotes(term, options);
+    return { ...this.currentState(), ...archive };
+  }
+
+  private currentState() {
     const active = this.active();
     const now = this.sleep?.suspended.now ?? Math.floor(this.monotonicNow());
     const deadline = this.breakDeadline(active, now);
@@ -626,16 +666,19 @@ export class Store {
       partial: origin.recoveredMinimumMs !== undefined,
     } : null;
     const draft = active ? this.readDraft(active.id) : null;
-    return { active, draft, clock, breakRemainingMs: deadline === null ? null : Math.max(0, deadline - now), ...archive };
+    return { active, draft, clock, breakRemainingMs: deadline === null ? null : Math.max(0, deadline - now) };
   }
 
   private archivePage(fromWhere: string, params: Record<string, string>, options: PageOptions) {
     const total = Number(this.db.prepare(`SELECT count(*) AS n ${fromWhere}`).get(params)!.n);
     const pages = Math.max(1, Math.ceil(total / options.pageSize));
     const page = Math.min(options.page, pages);
-    const sessions = this.db.prepare("SELECT id, title, started_at AS startedAt FROM sessions ORDER BY rowid DESC")
+    return { total, page, pages, sessions: this.sessionOptions() };
+  }
+
+  private sessionOptions() {
+    return this.db.prepare("SELECT id, title, started_at AS startedAt FROM sessions ORDER BY rowid DESC")
       .all() as unknown as { id: string; title: string; startedAt: string }[];
-    return { total, page, pages, sessions };
   }
 
   private readAmendments(term: string, options: PageOptions) {
