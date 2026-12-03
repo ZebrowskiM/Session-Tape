@@ -1,3 +1,4 @@
+import type { ArchiveHit, ArchiveSearchQuery, SearchCursor, SearchEvent } from "./contracts";
 import { amendmentTime, element } from "./dom.mjs";
 import { sessionTimeline } from "./timeline-view.mjs";
 
@@ -10,7 +11,18 @@ const bodyField = element<HTMLTextAreaElement>("note");
 const searchField = element<HTMLInputElement>("search");
 const sessionFilter = element<HTMLSelectElement>("session-filter");
 const archiveView = element<HTMLSelectElement>("archive-view");
-const amendmentDate = element<HTMLInputElement>("amendment-date");
+const dateFrom = element<HTMLInputElement>("date-from");
+const dateTo = element<HTMLInputElement>("date-to");
+const zone = element<HTMLSelectElement>("date-zone");
+const entryType = element<HTMLSelectElement>("entry-type");
+const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+element("local-zone").textContent = "Local (" + localZone + ")";
+const backToResults = element<HTMLButtonElement>("return-results");
+const detail = element<HTMLDialogElement>("search-detail");
+let inspectedSession: string | null = null;
+let resultButtonId: string | null = null;
+let nextCursor: SearchCursor | null = null;
+let cursors: (SearchCursor | null)[] = [null];
 const addLate = element<HTMLButtonElement>("add-late");
 const sizeField = element<HTMLSelectElement>("page-size");
 const prevPage = element<HTMLButtonElement>("prev-page");
@@ -423,31 +435,104 @@ function noteCard(note: ArchiveNote, historyOpen?: boolean): HTMLLIElement {
   return row;
 }
 
-function amendmentCard(change: import("./contracts").AmendmentResult): HTMLLIElement {
+function resultTime(event: SearchEvent): HTMLTimeElement {
+  if (zone.value === "utc") return amendmentTime(event.occurredAt, 0);
+  if (zone.value === "local") return amendmentTime(event.occurredAt, -new Date(event.occurredAt).getTimezoneOffset());
+  return amendmentTime(event.occurredAt, event.utcOffsetMinutes);
+}
+
+const hitLabels = { session: "Session", caption: "Caption", note: "Note", correction: "Correction", "late-note": "Late note" };
+function openHit(event: SearchEvent): void {
+  resultButtonId = "open-" + event.id;
+  if (event.sessionId === active?.id) {
+    if (event.kind === "session") {
+      element("active-return").hidden = false;
+      element("session-name").tabIndex = -1;
+      element("session-name").focus();
+      return;
+    }
+    element("detail-heading").textContent = event.sessionTitle;
+    element("detail-meta").replaceChildren("Event " + event.sequence + " · ", resultTime(event));
+    element("detail-body").textContent = event.body || "(no caption)";
+    const image = element<HTMLImageElement>("detail-image");
+    image.hidden = !event.imageId;
+    if (event.imageId) image.src = "note-image://saved/" + event.imageId + "/full";
+    else image.removeAttribute("src");
+    detail.showModal();
+    return;
+  }
+  inspectedSession = event.sessionId;
+  backToResults.hidden = false;
+  element("timeline-heading").textContent = "Session timeline · " + event.sessionTitle;
+  timeline?.revealOnUpdate(event.sessionId, event.id);
+  void timeline?.update(event.sessionId, true);
+}
+function focusResult(): void {
+  const trigger = document.getElementById(resultButtonId ?? "");
+  const versions = trigger?.closest("details");
+  if (versions) versions.open = true;
+  (trigger ?? searchField).focus();
+}
+detail.addEventListener("close", focusResult);
+element("active-return").addEventListener("click", () => {
+  element("active-return").hidden = true;
+  focusResult();
+});
+backToResults.addEventListener("click", () => {
+  inspectedSession = null;
+  backToResults.hidden = true;
+  element("timeline-heading").textContent = "Session timeline";
+  focusResult();
+  void timeline?.update(sessionFilter.value && sessionFilter.value !== active?.id ? sessionFilter.value : null, true);
+});
+
+function openButton(event: SearchEvent, identifyVersion: boolean): HTMLButtonElement {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "quiet";
+  button.id = "open-" + event.id;
+  button.textContent = "Open " + hitLabels[event.kind].toLowerCase();
+  if (identifyVersion) button.append(" · Event " + event.sequence + " · ", resultTime(event));
+  button.addEventListener("click", () => openHit(event));
+  return button;
+}
+
+function hitCard(hit: ArchiveHit, note: ArchiveNote | undefined, expanded?: boolean): HTMLLIElement {
+  const event = hit.events[0];
+  if (note) {
+    const row = noteCard(note, expanded);
+    if (hit.events.length === 1) {
+      row.append(openButton(event, false), " ", resultTime(event));
+    } else {
+      const versions = document.createElement("details");
+      const summary = document.createElement("summary");
+      summary.textContent = "Open a recorded version (" + hit.events.length + ")";
+      versions.append(summary);
+      for (const match of hit.events) {
+        const item = document.createElement("div");
+        item.append(openButton(match, true), " ", match.body);
+        versions.append(item);
+      }
+      row.append(versions);
+    }
+    return row;
+  }
   const row = document.createElement("li");
   const meta = document.createElement("div");
   meta.className = "note-meta";
-  const kind = change.kind === "correction" ? "Correction" : "Late note";
-  meta.append(change.sessionTitle + " · " + kind + " · ", amendmentTime(change.occurredAt, change.utcOffsetMinutes));
+  meta.append(event.sessionTitle + " · " + hitLabels[event.kind] + " · ", resultTime(event));
   row.append(meta);
-  for (const text of [change.originalBody === null ? null : "Original: " + (change.originalBody || "(no caption)"),
-    change.body || "(no caption)", change.reason && "Reason: " + change.reason]) {
-    if (text === null) continue;
-    const line = document.createElement("p");
-    line.className = "note-text";
-    line.textContent = text;
-    row.append(line);
+  if (event.kind !== "session") {
+    for (const text of [event.originalBody === null ? null : "Original: " + (event.originalBody || "(no caption)"),
+      event.body || "(no caption)", event.reason && "Reason: " + event.reason]) {
+      if (text === null) continue;
+      const line = document.createElement("p");
+      line.className = "note-text";
+      line.textContent = text;
+      row.append(line);
+    }
   }
-  const open = document.createElement("button");
-  open.type = "button";
-  open.className = "quiet";
-  open.textContent = "Open " + kind.toLowerCase();
-  open.addEventListener("click", () => {
-    sessionFilter.value = change.sessionId;
-    timeline?.revealOnUpdate(change.sessionId, change.id);
-    resetPage();
-  });
-  row.append(open);
+  row.append(openButton(event, false));
   return row;
 }
 
@@ -457,9 +542,11 @@ async function refresh(phaseOnly = false): Promise<void> {
   try {
     const query = panel ? "" : searchField.value.trim();
     const changes = archiveView.value === "amendments";
+    const sessions = archiveView.value === "sessions";
     const result = await api.snapshot(panel ? "" : { search: query, sessionId: sessionFilter.value || null,
-      view: changes ? "amendments" : "notes", amendmentDate: changes && amendmentDate.value || undefined,
-      page: pageNumber, pageSize: Number(sizeField.value) });
+      view: sessions ? "sessions" : changes ? "changes" : "entries", zone: zone.value as ArchiveSearchQuery["zone"],
+      type: sessions || changes ? "all" : entryType.value as ArchiveSearchQuery["type"],
+      from: dateFrom.value, to: dateTo.value, cursor: cursors[pageNumber - 1], pageSize: Number(sizeField.value) });
     if (generation !== reading) return;
     if (!result.ok) { showStatus(result.error, true); return; }
     const previous = active;
@@ -483,7 +570,14 @@ async function refresh(phaseOnly = false): Promise<void> {
     if (panel || !notesPending) return;
     notesPending = false;
     const page = result.value.archivePage!;
+    const search = result.value.searchPage!;
     pageNumber = page.page;
+    if (search.reset) {
+      cursors = [null];
+      showStatus("The archive changed. Showing the first page of results.");
+    }
+    nextCursor = search.next;
+    element("type-filter").hidden = sessions || changes;
     const selected = sessionFilter.value;
     sessionFilter.replaceChildren(new Option("All sessions", ""), ...page.sessions.map(s =>
       new Option(s.title + " · " + new Date(s.startedAt).toLocaleString(), s.id)));
@@ -491,9 +585,10 @@ async function refresh(phaseOnly = false): Promise<void> {
     const finished = page.sessions.filter(session => session.id !== active?.id);
     const finishedSelection = finished.some(session => session.id === selected);
     addLate.hidden = !finishedSelection;
-    void timeline?.update(finishedSelection ? selected : null, finished.length > 0);
+    void timeline?.update(inspectedSession ?? (finishedSelection ? selected : null), finished.length > 0);
     element("pages").hidden = page.pages <= 1;
-    element("page-count").textContent = `Page ${page.page} of ${page.pages} · ${page.total} ${changes ? "changes" : "notes"}`;
+    element("result-count").textContent = page.total + (page.total === 1 ? " result" : " results");
+    element("page-count").textContent = `Page ${page.page} of ${page.pages}`;
     prevPage.disabled = page.page <= 1;
     nextPage.disabled = page.page >= page.pages;
     const list = element("notes");
@@ -505,11 +600,12 @@ async function refresh(phaseOnly = false): Promise<void> {
       });
     }
     lastRenderedQuery = query;
-    const cards = result.value.amendments?.map(amendmentCard) ?? result.value.notes.map(note => noteCard(note, expanded.get(note.id)));
+    const notes = new Map(result.value.notes.map(note => [note.id, note]));
+    const cards = search.hits.map(hit => hitCard(hit, notes.get(hit.id), expanded.get(hit.id)));
     list.replaceChildren(...cards);
     const empty = element("empty");
     empty.hidden = cards.length !== 0;
-    empty.textContent = changes ? "No matching changes after finish." : searchField.value.trim() || selected ? "No matching notes." : "Saved notes will appear here.";
+    empty.textContent = changes ? "No matching changes after finish." : sessions ? "No matching sessions." : "No matching notes.";
   } catch {
     if (generation === reading) showStatus("Could not load the archive. Reopen the window to retry.", true);
   }
@@ -753,17 +849,43 @@ bodyField.addEventListener("keydown", event => {
   }
 });
 element("switch").addEventListener("click", () => { void apply(api.show(panel ? "archive" : "panel")); });
-function resetPage(): void { pageNumber = 1; void refresh(); }
+function resetPage(): void {
+  element("active-return").hidden = true;
+  cursors = [null];
+  nextCursor = null;
+  pageNumber = 1;
+  inspectedSession = null;
+  backToResults.hidden = true;
+  element("timeline-heading").textContent = "Session timeline";
+  if (dateFrom.value && dateTo.value && dateFrom.value > dateTo.value) {
+    dateTo.setCustomValidity("Choose an end date on or after the start date.");
+    dateTo.reportValidity();
+    ++reading;
+    element("notes").replaceChildren();
+    element("pages").hidden = element("empty").hidden = true;
+    element("result-count").textContent = dateTo.validationMessage;
+    return;
+  }
+  dateTo.setCustomValidity("");
+  void refresh();
+}
 searchField.addEventListener("input", resetPage);
-sessionFilter.addEventListener("change", resetPage);
-archiveView.addEventListener("change", () => {
-  element("date-filter").hidden = archiveView.value !== "amendments";
-  resetPage();
+for (const field of [sessionFilter, archiveView, dateFrom, dateTo, entryType, zone, sizeField]) {
+  field.addEventListener("change", resetPage);
+}
+const rebuild = element<HTMLButtonElement>("rebuild-search");
+rebuild.addEventListener("click", async () => {
+  rebuild.disabled = true;
+  if (await apply(api.rebuildSearch())) {
+    resetPage();
+    showStatus("Search index rebuilt.");
+  }
+  rebuild.disabled = false;
 });
-amendmentDate.addEventListener("change", resetPage);
-sizeField.addEventListener("change", resetPage);
 function turnPage(direction: number): void {
+  if (direction > 0 && !nextCursor || direction < 0 && pageNumber <= 1) return;
   prevPage.disabled = nextPage.disabled = true;
+  if (direction > 0) cursors[pageNumber] = nextCursor;
   pageNumber += direction;
   void refresh();
 }

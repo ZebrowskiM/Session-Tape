@@ -53,7 +53,7 @@ test("correct a snip twice, add a late note, and find and open each change after
     await archive.getByLabel("Reason (optional)").fill(reason);
     await archive.getByRole("button", { name: "Save correction" }).click();
     await archive.locator("#edit-dialog").waitFor({ state: "hidden" });
-    await archive.locator("#notes > li > .note-text").filter({ hasText: body }).waitFor();
+    await archive.locator("#notes > li").filter({ has: archive.getByRole("button", { name: "Correct caption" }) }).locator(":scope > .note-text").filter({ hasText: body }).waitFor();
   }
   await archive.locator("#session-filter").selectOption(sessionId);
   await archive.getByRole("button", { name: "Add late note" }).click();
@@ -72,12 +72,13 @@ test("correct a snip twice, add a late note, and find and open each change after
   }, sessionId);
   assert.equal(events.length, 3);
   await archive.getByLabel("Show", { exact: true }).selectOption("amendments");
-  await archive.getByLabel("Change date").fill("2024-01-08");
+  await archive.locator("#date-to").fill("2024-01-08");
   await archive.getByText("No matching changes after finish.").waitFor();
   for (const [index, event] of events.entries()) {
     // Use this specific change's capture day so the test also works across midnight.
     const day = new Date(Date.parse(event.occurredAt) + event.utcOffsetMinutes * 60000).toISOString().slice(0, 10);
-    await archive.getByLabel("Change date").fill(day);
+    await archive.locator("#date-to").fill(day);
+    await archive.locator("#date-from").fill(day);
     await archive.locator("#session-filter").selectOption("");
     const [body, reason] = changes[index];
     await archive.locator("#search").fill(reason);
