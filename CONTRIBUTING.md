@@ -6,6 +6,8 @@ Choose an open, unassigned task that fits your interests. The **good first issue
 
 Open the task and read **Start here**, **Deliverable** and **Acceptance check**. Check recent comments as well as the assignee. If it is available, leave a short comment saying what you plan to try. If someone is already working on it, coordinate on that issue. Questions about setup or the expected result belong there too.
 
+If you work in a terminal or with an AI coding agent, `headless-friendly` identifies tasks whose acceptance checks can be completed there. Combine it with `flow:ready` to find available work. [Agent guide and live search](AGENTS.md#find-a-task)
+
 ## Set up a checkout
 
 Fork the repository on GitHub, copy your fork’s HTTPS clone URL, and replace `YOUR-USERNAME` below. Use Node.js **24.22.3** from [.nvmrc](.nvmrc) and npm 11. Run each command on its own line.
