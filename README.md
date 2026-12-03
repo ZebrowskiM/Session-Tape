@@ -4,9 +4,15 @@ Session Tape is a local-first desktop notebook for documenting the human decisio
 
 The archive and quick-note panel share a local SQLite database. Both can save timestamped notes with an image. The mini player shows the current session, and the archive supports search, session filters, pagination, and note version history. Finished sessions can be replayed from the archive. You can correct a finished session’s notes and image captions or add a separately dated late note. Export verification is planned.
 
+## Help build Session Tape
+
+New to the project? Try a small TypeScript change, improve the fictional CSV example, or run a desktop check on a machine you already use. Each contributor task describes where to start, what to deliver and how to tell it worked. A written result on a hardware test is a contribution in its own right.
+
+[Find a first contribution](https://github.com/ZebrowskiM/Session-Tape/issues/84) · [Contributor guide](CONTRIBUTING.md) · [Roadmap](ROADMAP.md)
+
 ## Run locally
 
-Use Node.js **24.13 or newer in the 24.x series** with npm 11. The included `.nvmrc` pins the version used to verify the starter. Extract the source ZIP and open a terminal in the folder containing `package.json`.
+Use Node.js **24.13 or newer in the 24.x series** with npm 11. The included `.nvmrc` pins the version used to verify the starter. Clone the repository or extract the source ZIP. Open a terminal in the Session-Tape folder containing `package.json` and `package-lock.json`.
 
 ```sh
 npm ci
