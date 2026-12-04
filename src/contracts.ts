@@ -252,6 +252,7 @@ export type Reply<T> = { ok: true; value: T } | { ok: false; error: string };
 export type View = "archive" | "panel";
 
 export interface SessionTape {
+  getDataLocation(): Promise<Reply<string>>;
   prepareImage(sessionId: string, bytes: Uint8Array): Promise<Reply<{ id: string; preview: string }>>;
   discardImage(id: string): Promise<Reply<void>>;
   rebuildSearch(): Promise<Reply<void>>;

@@ -111,3 +111,9 @@ button:disabled { opacity: .55; cursor: wait; }
 #search-detail { max-width: min(40rem, 90vw); color: inherit; }
 #detail-image { max-width: 100%; max-height: 50vh; object-fit: contain; }
 #result-count { margin-bottom: 0; }
+
+.storage-location { margin: 0 0 18px; padding: 12px 14px; border: 1px solid #c9cabe; border-radius: 8px; background: #fffcf6; }
+.storage-location h2 { font-size: 15px; }
+.storage-location p { margin: 5px 0 8px; color: #465e58; font-size: 13px; }
+.storage-location code { display: block; max-width: 100%; overflow-wrap: anywhere; user-select: text; color: #183c3c; }
+.panel .storage-location { display: none; }

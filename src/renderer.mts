@@ -908,3 +908,11 @@ window.addEventListener("pagehide", () => {
   window.clearTimeout(draftTimer);
 }, { once: true });
 void refresh();
+void api.getDataLocation().then(result => {
+  const path = element<HTMLElement>("archive-path");
+  if (result.ok) path.textContent = result.value;
+  else path.textContent = "Archive location is unavailable. Check local storage permissions.";
+}).catch(() => {
+  element<HTMLElement>("archive-path").textContent = "Archive location is unavailable. Check local storage permissions.";
+});
+

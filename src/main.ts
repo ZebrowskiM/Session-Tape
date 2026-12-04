@@ -12,6 +12,7 @@ const windows = new Map<View, BrowserWindow>();
 const draftImages = new WeakMap<BrowserWindow, { sessionId: string; image: PreparedImage }>();
 protocol.registerSchemesAsPrivileged([{ scheme: "note-image", privileges: { standard: true, secure: true } }]);
 let store: Store | undefined;
+let databasePath: string;
 let breakTimeout: NodeJS.Timeout | undefined;
 let checkpointTimer: NodeJS.Timeout | undefined;
 let wakeRetry: NodeJS.Timeout | undefined;
@@ -181,7 +182,8 @@ if (!app.requestSingleInstanceLock()) {
   app.on("second-instance", () => { if (app.isReady() && store) showWindow("archive"); });
   app.whenReady().then(() => {
     placement = new PanelPlacement(join(app.getPath("userData"), "panel-placement.json"), canPositionPanel);
-    const db = new Store(join(app.getPath("userData"), "session-tape.sqlite"), undefined, {
+    databasePath = join(app.getPath("userData"), "session-tape.sqlite");
+    const db = new Store(databasePath, undefined, {
       onPhaseChange() {
         clearTimeout(breakTimeout);
         notifyWindows(true);
@@ -209,6 +211,7 @@ if (!app.requestSingleInstanceLock()) {
     scheduleBreak(db);
     session.defaultSession.setPermissionRequestHandler((_contents, _permission, respond) => respond(false));
     session.defaultSession.setPermissionCheckHandler(() => false);
+    register("app:data-location", () => databasePath);
     register("archive:rebuild-search", () => db.rebuildSearch(), "archive");
     register("archive:snapshot", query => db.snapshot(query));
     register("note:read", id => db.note(id));
