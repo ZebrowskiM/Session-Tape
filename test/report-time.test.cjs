@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { spawnSync } = require("node:child_process");
-const { formatRecordedTimestamp, formatSessionEventTime } = require("../dist/report-time.js");
+const { formatRecordedTimestamp, formatSessionEventTime } = require("../dist/report-time.mjs");
 
 function event(occurredAt, utcOffsetMinutes, elapsedMs) {
   return { occurredAt, utcOffsetMinutes, elapsedMs };
@@ -26,7 +26,7 @@ test("reports a missing captured offset instead of using the host zone", () => {
 });
 
 test("formats the same event identically under different host time zones", () => {
-  const script = 'const { formatSessionEventTime } = require("./dist/report-time.js"); console.log(formatSessionEventTime({ occurredAt: "2026-12-04T20:45:00.000Z", utcOffsetMinutes: 330, elapsedMs: 0 }));';
+  const script = 'const { formatSessionEventTime } = require("./dist/report-time.mjs"); console.log(formatSessionEventTime({ occurredAt: "2026-12-04T20:45:00.000Z", utcOffsetMinutes: 330, elapsedMs: 0 }));';
   const outputs = ["UTC", "America/Los_Angeles", "Asia/Kolkata"].map(TZ => {
     const result = spawnSync(process.execPath, ["-e", script], { cwd: process.cwd(), env: { ...process.env, TZ }, encoding: "utf8" });
     assert.equal(result.status, 0, result.stderr);
