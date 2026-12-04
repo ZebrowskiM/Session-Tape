@@ -429,6 +429,27 @@ function seedV2(old) {
   return { sessionId, editedId, plainId, start, created, revised, later };
 }
 
+test("reports from v2 archives link post-finish edits and preserve missing measurements", t => {
+  const path = temporaryProfile(t);
+  const old = new DatabaseSync(path);
+  const { sessionId, editedId, later } = seedV2(old);
+  old.close();
+  const store = new Store(path);
+  try {
+    const report = store.reportSnapshot(sessionId);
+    assert.deepEqual(report.counts, { originalEvents: 5, originalNotes: 2, amendments: 1, attachments: 0 });
+    assert.deepEqual(report.timing, { focusMs: null, pausedMs: null, breakMs: null, elapsedMs: null, unverified: null });
+    assert.ok(report.originalEvents.every(e => e.sequenceSource === "reconstructed" &&
+      e.elapsedMs === null && e.utcOffsetMinutes === null));
+    assert.equal(report.originalEvents.find(e => e.id === editedId).payload.body, "Two blank rows.");
+    const [change] = report.amendments;
+    assert.equal(change.occurredAt, later);
+    assert.equal(change.sequenceSource, "reconstructed");
+    assert.deepEqual(change.payload.amendment, { kind: "correction", originalEventId: editedId });
+    assert.equal(change.payload.body, "Only the delivery dates were blank.");
+  } finally { store.close(); }
+});
+
 test("v2 migration preserves original wording, all saved revisions and unknown clock data", t => {
   const path = temporaryProfile(t);
   const old = new DatabaseSync(path);

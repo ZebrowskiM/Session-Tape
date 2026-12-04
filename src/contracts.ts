@@ -175,6 +175,39 @@ export interface SessionEventPage {
   nextSequence: number | null;
 }
 
+export type ReportAmendment = Extract<SessionEvent, { kind: "note.added" | "note.edited" }> & {
+  payload: { amendment: AmendmentLink };
+};
+
+export interface ReportAttachment {
+  id: string;
+  noteId: string;
+  mime: "image/png" | "image/jpeg";
+  width: number;
+  height: number;
+  byteLength: number;
+  sha256: string;
+}
+
+export interface SessionReportSnapshot {
+  session: { id: string; title: string; startedAt: string; finishedAt: string };
+  // Includes Start and Finish. Notes and edits carry their wording at that sequence.
+  originalEvents: SessionEvent[];
+  amendments: ReportAmendment[];
+  attachments: ReportAttachment[];
+  counts: { originalEvents: number; originalNotes: number; amendments: number; attachments: number };
+  timing: {
+    // Measured phase totals at Finish exclude unverified gaps. Older archives can lack any of these fields.
+    focusMs: number | null;
+    pausedMs: number | null;
+    breakMs: number | null;
+    // Null when Finish has no recorded monotonic offset, including after clock recovery.
+    elapsedMs: number | null;
+    // Null when the finish event has no recorded gap summary.
+    unverified: UnverifiedTime | null;
+  };
+}
+
 export interface NoteInput {
   id: string;
   sessionId: string;
