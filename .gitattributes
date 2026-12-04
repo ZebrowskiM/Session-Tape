@@ -1,0 +1,3 @@
+# The example manifest hashes the exact member bytes on every platform.
+examples/backup-v1/**/*.json text eol=lf
+examples/backup-v1/media/*.png binary

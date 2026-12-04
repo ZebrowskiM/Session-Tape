@@ -25,7 +25,7 @@ Markdown establishes the shared report model. PDF can then use the same content 
 
 ## Backups, restore and data controls
 
-A backup preserves enough state to reopen work in Session Tape. The format example can start before the writer. Import validation and conflict handling depend on that format. The archive-location display can be developed separately.
+A backup preserves enough state to reopen work in Session Tape. The version 1 specification includes a worked example with a corrected caption and an open draft. The writer, import validator and conflict handling use this format. The archive-location display can be developed separately. [Backup format and fixture](docs/backup-format-v1.md)
 
 | Outcome | Small contributions |
 | --- | --- |
