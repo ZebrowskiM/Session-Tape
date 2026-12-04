@@ -1,0 +1,130 @@
+{
+  "session": {
+    "id": "10000000-0000-4000-8000-000000000001",
+    "title": "CSV import",
+    "startedAt": "2026-03-10T14:02:11.000Z",
+    "finishedAt": "2026-03-10T14:41:08.000Z"
+  },
+  "notes": [
+    {
+      "id": "30000000-0000-4000-8000-000000000003",
+      "body": "Ship-by dates were blank.",
+      "createdAt": "2026-03-10T14:18:44.000Z",
+      "updatedAt": "2026-03-11T09:12:33.000Z"
+    },
+    {
+      "id": "40000000-0000-4000-8000-000000000004",
+      "body": "Keep ORD-1042 and ORD-1047.",
+      "createdAt": "2026-03-10T14:27:05.000Z",
+      "updatedAt": null
+    }
+  ],
+  "noteVersions": [
+    {
+      "id": "1",
+      "noteId": "30000000-0000-4000-8000-000000000003",
+      "body": "Delivery date cells look blank.",
+      "savedAt": "2026-03-10T14:18:44.000Z"
+    }
+  ],
+  "events": [
+    {
+      "id": "10000000-0000-4000-8000-000000000001:start",
+      "sessionId": "10000000-0000-4000-8000-000000000001",
+      "sequence": 1,
+      "sequenceSource": "recorded",
+      "occurredAt": "2026-03-10T14:02:11.000Z",
+      "utcOffsetMinutes": -240,
+      "elapsedMs": 0,
+      "phase": "focus",
+      "kind": "session.started",
+      "payloadVersion": 1,
+      "payload": {
+        "title": "CSV import"
+      }
+    },
+    {
+      "id": "30000000-0000-4000-8000-000000000003",
+      "sessionId": "10000000-0000-4000-8000-000000000001",
+      "sequence": 2,
+      "sequenceSource": "recorded",
+      "occurredAt": "2026-03-10T14:18:44.000Z",
+      "utcOffsetMinutes": -240,
+      "elapsedMs": 993000,
+      "phase": "focus",
+      "kind": "note.added",
+      "payloadVersion": 1,
+      "payload": {
+        "noteId": "30000000-0000-4000-8000-000000000003",
+        "body": "Delivery date cells look blank.",
+        "imageId": "50000000-0000-4000-8000-000000000005"
+      }
+    },
+    {
+      "id": "40000000-0000-4000-8000-000000000004",
+      "sessionId": "10000000-0000-4000-8000-000000000001",
+      "sequence": 3,
+      "sequenceSource": "recorded",
+      "occurredAt": "2026-03-10T14:27:05.000Z",
+      "utcOffsetMinutes": -240,
+      "elapsedMs": 1494000,
+      "phase": "focus",
+      "kind": "note.added",
+      "payloadVersion": 1,
+      "payload": {
+        "noteId": "40000000-0000-4000-8000-000000000004",
+        "body": "Keep ORD-1042 and ORD-1047."
+      }
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000001:finish",
+      "sessionId": "10000000-0000-4000-8000-000000000001",
+      "sequence": 4,
+      "sequenceSource": "recorded",
+      "occurredAt": "2026-03-10T14:41:08.000Z",
+      "utcOffsetMinutes": -240,
+      "elapsedMs": 2337000,
+      "phase": "finished",
+      "kind": "session.finished",
+      "payloadVersion": 1,
+      "payload": {
+        "focusMs": 2337000,
+        "pausedMs": 0,
+        "breakMs": 0
+      }
+    },
+    {
+      "id": "30000000-0000-4000-8000-000000000003:edit:1",
+      "sessionId": "10000000-0000-4000-8000-000000000001",
+      "sequence": 5,
+      "sequenceSource": "recorded",
+      "occurredAt": "2026-03-11T09:12:33.000Z",
+      "utcOffsetMinutes": -240,
+      "elapsedMs": null,
+      "phase": "finished",
+      "kind": "note.edited",
+      "payloadVersion": 1,
+      "payload": {
+        "noteId": "30000000-0000-4000-8000-000000000003",
+        "body": "Ship-by dates were blank.",
+        "amendment": {
+          "kind": "correction",
+          "originalEventId": "30000000-0000-4000-8000-000000000003",
+          "reason": "Checked the source column."
+        }
+      }
+    }
+  ],
+  "attachments": [
+    {
+      "id": "50000000-0000-4000-8000-000000000005",
+      "noteId": "30000000-0000-4000-8000-000000000003",
+      "mime": "image/png",
+      "width": 3,
+      "height": 1,
+      "sha256": "e3dc7ec8d3b1c421564e54364be0b2d685122bc477e55219de8abeb5ba24c02d"
+    }
+  ],
+  "draft": null,
+  "checkpoint": null
+}

@@ -1,0 +1,27 @@
+{
+  "format": "session-tape-backup",
+  "formatVersion": 1,
+  "sourceSchemaVersion": 11,
+  "scope": {
+    "kind": "archive"
+  },
+  "members": [
+    {
+      "path": "sessions/1.json",
+      "sessionId": "10000000-0000-4000-8000-000000000001",
+      "byteLength": 3802,
+      "sha256": "b5d8b0baa8302821e0dd1e1a5ea5c322d3df8f683240f1fa6c6a8e17716430d3"
+    },
+    {
+      "path": "sessions/2.json",
+      "sessionId": "20000000-0000-4000-8000-000000000002",
+      "byteLength": 926,
+      "sha256": "0549444a0e7df28d495105c32f34b6b2ca149bda8b50773c0da40d61149ef994"
+    },
+    {
+      "path": "media/e3dc7ec8d3b1c421564e54364be0b2d685122bc477e55219de8abeb5ba24c02d.png",
+      "byteLength": 97,
+      "sha256": "e3dc7ec8d3b1c421564e54364be0b2d685122bc477e55219de8abeb5ba24c02d"
+    }
+  ]
+}

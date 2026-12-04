@@ -1,0 +1,39 @@
+{
+  "session": {
+    "id": "20000000-0000-4000-8000-000000000002",
+    "title": "Next handoff",
+    "startedAt": "2026-03-11T09:20:00.000Z",
+    "finishedAt": null
+  },
+  "notes": [],
+  "noteVersions": [],
+  "events": [
+    {
+      "id": "20000000-0000-4000-8000-000000000002:start",
+      "sessionId": "20000000-0000-4000-8000-000000000002",
+      "sequence": 1,
+      "sequenceSource": "recorded",
+      "occurredAt": "2026-03-11T09:20:00.000Z",
+      "utcOffsetMinutes": -240,
+      "elapsedMs": 0,
+      "phase": "focus",
+      "kind": "session.started",
+      "payloadVersion": 1,
+      "payload": {
+        "title": "Next handoff"
+      }
+    }
+  ],
+  "attachments": [],
+  "draft": {
+    "revision": 1,
+    "body": "Ask whether the two rows shipped."
+  },
+  "checkpoint": {
+    "phaseSequence": 1,
+    "observedAt": "2026-03-11T09:20:15.000Z",
+    "source": "heartbeat",
+    "phaseMs": 15000,
+    "totalMs": 15000
+  }
+}
