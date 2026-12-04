@@ -28,7 +28,7 @@ test("the desktop archive opens and starting a session makes it active", async t
   await archive.locator("#title").fill(title);
   await archive.getByRole("button", { name: "Start", exact: true }).click();
 
-  await archive.locator("#session-name").getByText(title, { exact: true }).waitFor();
+  await archive.waitForFunction(expected => document.querySelector("#session-name")?.textContent === expected, title);
   await archive.locator("#start-form").waitFor({ state: "hidden" });
   await archive.locator("#note-form").waitFor({ state: "visible" });
 
