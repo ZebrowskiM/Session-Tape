@@ -1,4 +1,4 @@
-import { formatRecordedTimestamp } from "./report-time.js";
+import { formatRecordedTimestamp } from "./report-time.mjs";
 
 export function element<T extends HTMLElement>(id: string): T {
   const node = document.getElementById(id);
