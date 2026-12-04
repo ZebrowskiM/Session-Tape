@@ -1,4 +1,17 @@
 import type { DatabaseSync } from "node:sqlite";
+import type { SessionEvent } from "./contracts";
+
+export function* readSessionEvents(db: DatabaseSync, sessionId: string, afterSequence = 0, limit = -1): Generator<SessionEvent> {
+  const rows = db.prepare(`
+    SELECT id, session_id AS sessionId, sequence, sequence_source AS sequenceSource, occurred_at AS occurredAt,
+      utc_offset_minutes AS utcOffsetMinutes, elapsed_ms AS elapsedMs, phase,
+      kind, payload_version AS payloadVersion, payload
+    FROM session_events WHERE session_id = ? AND sequence > ? ORDER BY sequence LIMIT ?
+  `).iterate(sessionId, afterSequence, limit);
+  for (const row of rows) {
+    yield { ...row, payload: JSON.parse(row.payload as string) } as SessionEvent;
+  }
+}
 
 // Each history row stores the text before its edit. The following row (or the
 // current note) supplies the resulting text and the timestamp the archive kept.

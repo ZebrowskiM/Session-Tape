@@ -3,7 +3,8 @@ import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import type { AmendmentLink, AmendmentResult, ArchiveQuery, ArchiveSearchQuery, BreakEndReason, BreakRequest, DraftInput, Note, NoteDraft, NoteVersion, PhaseChange, PhaseTarget, PhaseTotals, Session, SessionEvent, SessionEventData, SessionEventPage, Snapshot, SleepInterruption, UnobservedInterruption, UnverifiedTime } from "./contracts";
 import { saveMigrationSnapshot } from "./migration-snapshot";
-import { migrateSessionEvents, phaseEventKinds } from "./session-events";
+import { migrateSessionEvents, phaseEventKinds, readSessionEvents } from "./session-events";
+import { readSessionReport } from "./report-snapshot";
 import type { PreparedImage } from "./note-image";
 import { InputError } from "./input-error";
 export { InputError } from "./input-error";
@@ -326,16 +327,15 @@ export class Store {
     if (typeof after !== "number" || !Number.isSafeInteger(after) || after < 0) {
       throw new InputError("Invalid event sequence.");
     }
-    const rows = this.db.prepare(`
-      SELECT id, session_id AS sessionId, sequence, sequence_source AS sequenceSource, occurred_at AS occurredAt,
-        utc_offset_minutes AS utcOffsetMinutes, elapsed_ms AS elapsedMs, phase,
-        kind, payload_version AS payloadVersion, payload
-      FROM session_events WHERE session_id = ? AND sequence > ? ORDER BY sequence LIMIT ?
-    `).all(sessionId, after, EVENT_PAGE_SIZE + 1);
-    const events = rows.slice(0, EVENT_PAGE_SIZE).map(row =>
-      ({ ...row, payload: JSON.parse(row.payload as string) }) as SessionEvent);
-    const nextSequence = rows.length > EVENT_PAGE_SIZE ? events[events.length - 1].sequence : null;
-    return { events, nextSequence };
+    const events = Array.from(readSessionEvents(this.db, sessionId, after, EVENT_PAGE_SIZE + 1));
+    if (events.length <= EVENT_PAGE_SIZE) return { events, nextSequence: null };
+    events.pop();
+    return { events, nextSequence: events[events.length - 1].sequence };
+  }
+
+  reportSnapshot(rawId: unknown) {
+    const sessionId = uuid(rawId);
+    return this.transaction("read", () => readSessionReport(this.db, sessionId));
   }
 
   private active(): Session | null {
