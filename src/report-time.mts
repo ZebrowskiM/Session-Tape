@@ -1,13 +1,33 @@
 import type { SessionEvent } from "./contracts";
 
+export type TimestampMode = "recorded" | "utc" | "local";
+
+function formatOffsetTimestamp(utc: string, offsetMinutes: number, label: "recorded" | "Local"): string {
+  const displayed = new Date(Date.parse(utc) + offsetMinutes * 60_000).toISOString().replace(/Z$/, "");
+  const minutes = Math.abs(offsetMinutes);
+  const sign = offsetMinutes < 0 ? "−" : "+";
+  const zone = `UTC${sign}${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
+  return `${label} ${displayed} ${zone}`;
+}
+
 export function formatRecordedTimestamp(occurredAt: string, utcOffsetMinutes: number | null): string {
   const utc = new Date(occurredAt).toISOString();
   if (utcOffsetMinutes === null) return `UTC ${utc} · recorded offset unknown`;
-  const local = new Date(Date.parse(utc) + utcOffsetMinutes * 60_000).toISOString().replace(/Z$/, "");
-  const minutes = Math.abs(utcOffsetMinutes);
-  const sign = utcOffsetMinutes < 0 ? "−" : "+";
-  const zone = `UTC${sign}${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
-  return `UTC ${utc} · recorded ${local} ${zone}`;
+  return `UTC ${utc} · ${formatOffsetTimestamp(utc, utcOffsetMinutes, "recorded")}`;
+}
+
+export function formatDisplayedTimestamp(
+  occurredAt: string,
+  recordedOffsetMinutes: number | null,
+  mode: TimestampMode,
+  localOffsetMinutes = -new Date(occurredAt).getTimezoneOffset(),
+): string {
+  const utc = new Date(occurredAt).toISOString();
+  if (mode === "utc") return `UTC ${utc}`;
+  if (mode === "local") return formatOffsetTimestamp(utc, localOffsetMinutes, "Local");
+  return recordedOffsetMinutes === null
+    ? `UTC ${utc} · recorded offset unknown`
+    : `UTC ${utc} · ${formatOffsetTimestamp(utc, recordedOffsetMinutes, "recorded")}`;
 }
 
 function formatElapsed(elapsedMs: number): string {
