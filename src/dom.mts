@@ -1,4 +1,4 @@
-import { formatRecordedTimestamp } from "./report-time.mjs";
+import { formatDisplayedTimestamp, type TimestampMode } from "./report-time.mjs";
 
 export function element<T extends HTMLElement>(id: string): T {
   const node = document.getElementById(id);
@@ -7,9 +7,9 @@ export function element<T extends HTMLElement>(id: string): T {
 }
 
 // Use the offset captured with the event, even if the archive is opened in another time zone.
-export function amendmentTime(utc: string, offset: number | null): HTMLTimeElement {
+export function amendmentTime(utc: string, offset: number | null, mode: TimestampMode = "recorded"): HTMLTimeElement {
   const time = document.createElement("time");
   time.dateTime = utc;
-  time.textContent = formatRecordedTimestamp(utc, offset);
+  time.textContent = formatDisplayedTimestamp(utc, offset, mode);
   return time;
 }
