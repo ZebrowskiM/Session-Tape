@@ -30,7 +30,8 @@ export function formatDisplayedTimestamp(
     : `UTC ${utc} · ${formatOffsetTimestamp(utc, recordedOffsetMinutes, "recorded")}`;
 }
 
-function formatElapsed(elapsedMs: number): string {
+export function formatElapsed(elapsedMs: number | null): string {
+  if (elapsedMs === null) return "unknown";
   if (elapsedMs < 1_000) return `${Math.round(elapsedMs)} ms`;
   if (elapsedMs < 60_000) return `${Number((elapsedMs / 1_000).toFixed(2))} s`;
   const seconds = Math.floor(elapsedMs / 1_000);
@@ -42,6 +43,5 @@ function formatElapsed(elapsedMs: number): string {
 }
 
 export function formatSessionEventTime(event: Pick<SessionEvent, "occurredAt" | "utcOffsetMinutes" | "elapsedMs">): string {
-  const elapsed = event.elapsedMs === null ? "unknown" : formatElapsed(event.elapsedMs);
-  return `${formatRecordedTimestamp(event.occurredAt, event.utcOffsetMinutes)} · elapsed ${elapsed}`;
+  return `${formatRecordedTimestamp(event.occurredAt, event.utcOffsetMinutes)} · elapsed ${formatElapsed(event.elapsedMs)}`;
 }
