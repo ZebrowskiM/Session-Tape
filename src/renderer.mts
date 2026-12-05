@@ -436,9 +436,7 @@ function noteCard(note: ArchiveNote, historyOpen?: boolean): HTMLLIElement {
 }
 
 function resultTime(event: SearchEvent): HTMLTimeElement {
-  if (zone.value === "utc") return amendmentTime(event.occurredAt, 0);
-  if (zone.value === "local") return amendmentTime(event.occurredAt, -new Date(event.occurredAt).getTimezoneOffset());
-  return amendmentTime(event.occurredAt, event.utcOffsetMinutes);
+  return amendmentTime(event.occurredAt, event.utcOffsetMinutes, zone.value as "recorded" | "utc" | "local");
 }
 
 const hitLabels = { session: "Session", caption: "Caption", note: "Note", correction: "Correction", "late-note": "Late note" };
