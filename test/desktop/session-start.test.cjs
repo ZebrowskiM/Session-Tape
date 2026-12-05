@@ -9,8 +9,30 @@ test("the desktop archive opens and starting a session makes it active", async t
   const profile = await mkdtemp(join(tmpdir(), "session-tape-start-smoke-"));
   let app;
   t.after(async () => {
-    if (app) await app.close();
-    await rm(profile, { recursive: true, force: true, maxRetries: 3 });
+    try {
+      if (app) {
+        const child = app.process();
+        let closeTimer;
+        const stalled = await Promise.race([
+          app.close().then(() => false, () => true),
+          new Promise(resolve => { closeTimer = setTimeout(() => resolve(true), 5_000); }),
+        ]);
+        clearTimeout(closeTimer);
+
+        if (stalled && child.exitCode === null && child.signalCode === null) {
+          child.kill("SIGKILL");
+          await Promise.race([
+            new Promise(resolve => child.once("exit", resolve)),
+            new Promise(resolve => {
+              const timer = setTimeout(resolve, 2_000);
+              timer.unref();
+            }),
+          ]);
+        }
+      }
+    } finally {
+      await rm(profile, { recursive: true, force: true, maxRetries: 3 });
+    }
   });
 
   const packaged = process.env.SESSION_TAPE_PACKAGED_EXECUTABLE;
