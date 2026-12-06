@@ -216,6 +216,15 @@ if (!app.requestSingleInstanceLock()) {
     register("archive:snapshot", query => db.snapshot(query));
     register("note:read", id => db.note(id));
     register("session:events", query => db.sessionEvents(query));
+    register("report:export-markdown", async (input, win) => {
+      if (win !== windows.get("archive")) throw new InputError("Export reports from the archive window.");
+      const { exportMarkdownZip } = await import("./report-zip");
+      return exportMarkdownZip(db, input, () => dialog.showSaveDialog(win, {
+        title: "Save Markdown report", defaultPath: "session-report.zip",
+        filters: [{ name: "ZIP archive", extensions: ["zip"] }],
+        properties: ["showOverwriteConfirmation", "createDirectory"],
+      }));
+    });
     register("session:start", title => db.start(title), "archive");
     register("session:phase", input => db.changePhase(input), "phase");
     register("session:break", input => db.startBreak(input), "phase");
