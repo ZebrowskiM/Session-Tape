@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from "electron";
 import type { NoteDraft, SessionTape } from "./contracts";
 
 const bridge: SessionTape = {
+  exportMarkdownZip: (sessionId, includeImages) => ipcRenderer.invoke("report:export-markdown", { sessionId, includeImages }),
   getDataLocation: () => ipcRenderer.invoke("app:data-location"),
   prepareImage: (sessionId, bytes) => ipcRenderer.invoke("image:prepare", { sessionId, bytes }),
   discardImage: id => ipcRenderer.invoke("image:discard", id),
