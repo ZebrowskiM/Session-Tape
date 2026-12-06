@@ -1,5 +1,6 @@
 import type { ArchiveHit, ArchiveSearchQuery, SearchCursor, SearchEvent } from "./contracts";
 import { amendmentTime, element } from "./dom.mjs";
+import { bindReportPreview } from "./report-preview.mjs";
 import { sessionTimeline } from "./timeline-view.mjs";
 
 const api = window.sessionTape;
@@ -57,6 +58,7 @@ const finishButton = element<HTMLButtonElement>("finish");
 const clearDraft = element<HTMLButtonElement>("clear-draft");
 const notice = element("status");
 let active: import("./contracts").Session | null = null;
+if (!panel) bindReportPreview(() => inspectedSession ?? (sessionFilter.value !== active?.id ? sessionFilter.value : null));
 type NoteDraft = import("./contracts").NoteDraft;
 const draftStatus = element("draft-status");
 const draftAction = element<HTMLButtonElement>("draft-action");

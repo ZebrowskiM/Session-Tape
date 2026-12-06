@@ -64,6 +64,8 @@ Drag the elapsed-time slider to seek and pause. A seek includes all events at th
 
 Set **Show** to **Changes after finish** to browse corrections and late notes together. Search their text or reason, then choose **Open correction** or **Open late note** to jump to that change in the timeline.
 
+Choose **Export Markdown report…** in a finished session’s timeline to check the event, note, and amendment counts. Expand **Preview report.md** to read the export. Images are omitted by default. Select **Include images** to bundle them with their captions, then choose **Save ZIP…**. A reader can extract the ZIP and open `report.md` without Session Tape.
+
 An ≈ marker means the archive lacks a recorded elapsed offset. Replay estimates its position from saved timestamps, bounded by neighboring recorded offsets and event order. These estimates are for navigation only. Session clock totals are stored separately.
 
 Choose **Mini player** to keep the session clocks and pause/resume control in a separate window while the archive is minimized. **Expand panel** brings back the note editor and its draft. The panel requests always-on-top on Windows, macOS, and Linux X11. On Wayland it remains a separate movable window.

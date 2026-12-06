@@ -46,6 +46,8 @@ test("the archive export bridge uses the native dialog destination and reports c
   const save = page => page.evaluate(id => window.sessionTape.exportMarkdownZip(id, false), sessionId);
   const [panel] = await Promise.all([app.waitForEvent("window"), archive.getByRole("button", { name: "Open panel" }).click()]);
   await panel.waitForLoadState("domcontentloaded");
+  assert.deepEqual(await panel.evaluate(id => window.sessionTape.previewMarkdownReport(id), sessionId),
+    { ok: false, error: "Preview reports from the archive window." });
   assert.deepEqual(await save(panel), { ok: false, error: "Export reports from the archive window." });
   assert.deepEqual(await save(archive), { ok: true, value: { status: "canceled" } });
   assert.equal(await readFile(filePath, "utf8"), "previous report");

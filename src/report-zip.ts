@@ -12,9 +12,15 @@ export async function exportMarkdownZip(
   input: unknown,
   chooseDestination: () => Promise<{ canceled: boolean; filePath: string }>,
 ): Promise<ReportExportResult> {
-  const { sessionId, includeImages } = (input ?? {}) as { sessionId?: unknown; includeImages?: unknown };
+  const { sessionId, includeImages, expectedEventCount } = (input ?? {}) as {
+    sessionId?: unknown; includeImages?: unknown; expectedEventCount?: unknown;
+  };
   if (typeof includeImages !== "boolean") throw new InputError("Choose whether to include images.");
   const snapshot = db.reportSnapshot(sessionId);
+  // Finished sessions only change by appending amendments. Pin Save to the events the reader previewed.
+  if (expectedEventCount !== undefined && expectedEventCount !== snapshot.counts.originalEvents + snapshot.counts.amendments) {
+    return { status: "changed" };
+  }
   const { canceled, filePath } = await chooseDestination();
   if (canceled) return { status: "canceled" };
   if (extname(filePath).toLowerCase() !== ".zip") throw new InputError("Choose a filename ending in .zip.");

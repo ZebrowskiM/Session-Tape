@@ -216,6 +216,10 @@ if (!app.requestSingleInstanceLock()) {
     register("archive:snapshot", query => db.snapshot(query));
     register("note:read", id => db.note(id));
     register("session:events", query => db.sessionEvents(query));
+    register("report:preview-markdown", (id, win) => {
+      if (win !== windows.get("archive")) throw new InputError("Preview reports from the archive window.");
+      return db.reportSnapshot(id);
+    });
     register("report:export-markdown", async (input, win) => {
       if (win !== windows.get("archive")) throw new InputError("Export reports from the archive window.");
       const { exportMarkdownZip } = await import("./report-zip");
