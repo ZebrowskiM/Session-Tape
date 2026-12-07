@@ -59,8 +59,8 @@ button:disabled { opacity: .55; cursor: wait; }
 .version-history summary { cursor: pointer; }
 .version-history ol { padding-left: 20px; }
 .version-history li { border-top: 1px solid #e0dfd5; padding: 8px 0; }
-#edit-dialog { width: min(480px, 90vw); border: 1px solid #a8b2a6; border-radius: 12px; padding: 22px; color: #153b3b; background: #fffcf6; }
-#edit-dialog::backdrop { background: rgb(21 59 59 / 35%); }
+#report-dialog, #edit-dialog { width: min(480px, 90vw); border: 1px solid #a8b2a6; border-radius: 12px; padding: 22px; color: #153b3b; background: #fffcf6; }
+#report-dialog::backdrop, #edit-dialog::backdrop { background: rgb(21 59 59 / 35%); }
 #edit-conflict { border-left: 3px solid #976122; margin: 12px 0; padding-left: 12px; }
 #latest-text { margin: 0 0 8px; max-height: 9rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 #edit-error { color: #922d1c; }
@@ -117,3 +117,9 @@ button:disabled { opacity: .55; cursor: wait; }
 .storage-location p { margin: 5px 0 8px; color: #465e58; font-size: 13px; }
 .storage-location code { display: block; max-width: 100%; overflow-wrap: anywhere; user-select: text; color: #183c3c; }
 .panel .storage-location { display: none; }
+
+#report-title, #report-result, #report-status { overflow-wrap: anywhere; }
+#report-title { font-weight: 600; }
+#report-text { max-height: 30vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .9rem; }
+#report-source summary { cursor: pointer; }
+#report-result { margin-inline-start: .5rem; }

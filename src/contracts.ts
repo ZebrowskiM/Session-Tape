@@ -251,10 +251,11 @@ export interface NoteEditInput {
 export type Reply<T> = { ok: true; value: T } | { ok: false; error: string };
 export type View = "archive" | "panel";
 
-export type ReportExportResult = { status: "canceled" } | { status: "saved"; fileName: string };
+export type ReportExportResult = { status: "canceled" } | { status: "changed" } | { status: "saved"; fileName: string };
 
 export interface SessionTape {
-  exportMarkdownZip(sessionId: string, includeImages: boolean): Promise<Reply<ReportExportResult>>;
+  previewMarkdownReport(sessionId: string): Promise<Reply<SessionReportSnapshot>>;
+  exportMarkdownZip(sessionId: string, includeImages: boolean, expectedEventCount?: number): Promise<Reply<ReportExportResult>>;
   getDataLocation(): Promise<Reply<string>>;
   prepareImage(sessionId: string, bytes: Uint8Array): Promise<Reply<{ id: string; preview: string }>>;
   discardImage(id: string): Promise<Reply<void>>;

@@ -198,6 +198,7 @@ export function sessionTimeline(openImage: (id: string) => void) {
     if (target && id !== target.sessionId) target = null;
     section.hidden = !hasFinishedSessions;
     if (id !== selected) {
+      element("report-result").textContent = "";
       cancelAnimationFrame(animation);
       selected = id;
       afterSequence = 0;

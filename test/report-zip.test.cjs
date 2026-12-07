@@ -129,3 +129,16 @@ test("invalid requests never stage a file or overwrite another file type", async
   assert.equal(await fs.readFile(filePath, "utf8"), "unrelated content");
   assert.deepEqual(await fs.readdir(dir), ["keep.sqlite"]);
 });
+
+test("save checks the preview before opening the picker and keeps that snapshot through publication", async t => {
+  const { db, filePath, sessionId, choose } = await fixture(t);
+  const { counts } = db.reportSnapshot(sessionId);
+  const input = { sessionId, includeImages: false, expectedEventCount: counts.originalEvents + counts.amendments };
+  await exportMarkdownZip(db, input, async () => {
+    db.addLateNote({ sessionId, id: randomUUID(), body: "Added while choosing the destination" });
+    return choose();
+  });
+  const published = (await readZip(filePath)).get("report.md").toString();
+  assert.doesNotMatch(published, /Added while choosing the destination/);
+  assert.deepEqual(await exportMarkdownZip(db, input, () => assert.fail("stale preview opened the picker")), { status: "changed" });
+});

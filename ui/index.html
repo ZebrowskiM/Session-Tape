@@ -101,6 +101,8 @@
       <p id="timeline-status" role="status"></p>
       <button type="button" id="timeline-retry" class="quiet" hidden>Retry timeline</button>
       <div id="timeline-player" hidden>
+        <button type="button" id="export-report" class="quiet">Export Markdown report…</button>
+        <span id="report-result" role="status"></span>
         <div class="replay-viewer">
           <p id="timeline-event" class="note-meta"></p>
           <p id="timeline-entry" class="note-text"></p>
@@ -122,6 +124,28 @@
       </div>
     </section>
   </main>
+  <dialog id="report-dialog" aria-labelledby="report-heading">
+    <h2 id="report-heading" tabindex="-1" autofocus>Export Markdown report</h2>
+    <div id="report-preview" hidden>
+      <p id="report-title"></p>
+      <dl class="session-clocks" aria-label="Report contents">
+        <div><dt>Original events</dt><dd id="report-events"></dd></div>
+        <div><dt>Original notes</dt><dd id="report-notes"></dd></div>
+        <div><dt>Amendments</dt><dd id="report-amendments"></dd></div>
+      </dl>
+      <label><input type="checkbox" id="report-images"> Include images</label>
+      <p class="note-meta" id="report-image-count" role="status"></p>
+      <details id="report-source"><summary>Preview report.md</summary>
+        <pre id="report-text" tabindex="0" aria-label="Markdown report text"></pre>
+      </details>
+    </div>
+    <p id="report-status" role="status"></p>
+    <div class="edit-actions">
+      <button type="button" class="quiet" id="report-cancel">Cancel</button>
+      <button type="button" class="quiet" id="report-retry" hidden>Retry preview</button>
+      <button type="button" id="report-save" disabled>Save ZIP…</button>
+    </div>
+  </dialog>
   <dialog id="search-detail" aria-labelledby="detail-heading">
     <h2 id="detail-heading"></h2><p id="detail-meta" class="note-meta"></p><p id="detail-body" class="note-text"></p>
     <img id="detail-image" alt="Image recorded with this entry" hidden>
