@@ -28,6 +28,17 @@ Each query gets one first measurement and ten repeats. Times are milliseconds. T
 
 The JSON records the checkout revision, archive size in bytes, CPU, memory, OS, runtime versions, match counts and first/median/maximum timings. For a packaged run, record the package's source revision if it differs from the checkout. Report observed timings with the machine details so other contributors can repeat the comparison.
 
+## Recorded development run
+
+On December 8, 2026, commit `2502e96` produced a 7,360,512-byte archive. The development build ran in a 1440 × 900 X11 virtual display on Linux x64 6.18.64 with an AMD EPYC 9V74 host, 3 visible logical CPUs and 9.7 GiB of RAM. Node was v24.22.3, Electron was 45.4.1 and both runtimes reported SQLite 3.54.1. Each cell gives the first lookup, then the median and maximum of ten repeats.
+
+| Query | Matching cards | Store (ms) | Visible (ms) |
+| --- | ---: | ---: | ---: |
+| Common word | 10,000 | 77.8 / 71.9 / 120.6 | 128.2 / 122.6 / 150.0 |
+| Rare word | 1 | 3.5 / 2.8 / 3.2 | 34.8 / 27.1 / 44.1 |
+| Historical caption | 1 | 4.9 / 2.6 / 3.4 | 38.2 / 35.7 / 40.6 |
+| One session, text notes | 100 | 28.0 / 22.6 / 24.5 | 55.4 / 71.8 / 80.2 |
+
 ## Measure typing and cross-window refresh
 
 1. Generate a disposable profile with `npm run benchmark:search -- --store-only --keep-profile`. Copy the printed path and open that profile using `npm start -- --user-data-dir="PATH_FROM_OUTPUT"`.
