@@ -1,0 +1,22 @@
+@font-face {
+  font-family: "Source Sans 3";
+  src: url("font.woff2") format("woff2");
+  font-weight: 200 900;
+}
+@page { size: A4; margin: 17mm 19mm; }
+body {
+  margin: 0;
+  font: 11pt/1.4 "Source Sans 3", sans-serif;
+  color: #183333;
+  overflow-wrap: anywhere;
+}
+h1, h2, h3, header, .reference { break-after: avoid; }
+header { break-inside: avoid; }
+h1 { margin: 0; font-size: 24pt; }
+h2 { margin: 1em 0 .3em; font-size: 16pt; }
+h3 { margin: 1em 0 .15em; font-size: 13pt; }
+header p { color: #344d4d; font-size: 9pt; }
+p, ul { margin: .35em 0; }
+.literal { white-space: pre-wrap; }
+img { display: block; max-width: 100%; max-height: 205mm; object-fit: contain; margin-top: .5em; }
+a { color: #174d62; }

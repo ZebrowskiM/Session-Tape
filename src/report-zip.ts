@@ -1,10 +1,11 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { open, rename, rm } from "node:fs/promises";
 import { basename, dirname, extname, join } from "node:path";
 import { TextReader, Uint8ArrayReader, ZipWriter } from "@zip.js/zip.js";
 import type { ReportExportResult } from "./contracts";
 import { InputError } from "./input-error";
 import { renderMarkdownReport } from "./report-markdown.mjs";
+import { readReportImage } from "./report-image";
 import type { Store } from "./store";
 
 export async function exportMarkdownZip(
@@ -36,12 +37,7 @@ export async function exportMarkdownZip(
       const zip = new ZipWriter(output, { useWebWorkers: false });
       await zip.add("report.md", new TextReader(report.markdown));
       for (const asset of report.assets) {
-        const expected = attachments.get(asset.imageId);
-        const image = db.noteImage(asset.imageId, false);
-        if (!expected || !image || image.mime !== expected.mime || image.bytes.length !== expected.byteLength ||
-            createHash("sha256").update(image.bytes).digest("hex") !== expected.sha256) {
-          throw new InputError("An image changed or is unavailable. Export the session again.");
-        }
+        const image = readReportImage(db, attachments.get(asset.imageId));
         await zip.add(asset.path, new Uint8ArrayReader(image.bytes), { level: 0 });
       }
       await zip.close();

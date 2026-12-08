@@ -10,7 +10,9 @@ import { PanelPlacement } from "./panel-placement";
 
 const windows = new Map<View, BrowserWindow>();
 const draftImages = new WeakMap<BrowserWindow, { sessionId: string; image: PreparedImage }>();
-protocol.registerSchemesAsPrivileged([{ scheme: "note-image", privileges: { standard: true, secure: true } }]);
+protocol.registerSchemesAsPrivileged(["note-image", "session-report"].map(scheme => ({
+  scheme, privileges: { standard: true, secure: true },
+})));
 let store: Store | undefined;
 let databasePath: string;
 let breakTimeout: NodeJS.Timeout | undefined;
