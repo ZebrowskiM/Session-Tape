@@ -11,7 +11,8 @@ export function bindReportPreview(selectedSession: () => string | null): void {
   const status = element("report-status");
   const retry = element<HTMLButtonElement>("report-retry");
   const cancel = element<HTMLButtonElement>("report-cancel");
-  const save = element<HTMLButtonElement>("report-save");
+  const saveZip = element<HTMLButtonElement>("report-save");
+  const savePdf = element<HTMLButtonElement>("report-save-pdf");
   let snapshot: SessionReportSnapshot | null = null;
   let request = 0;
   let saving = false;
@@ -24,10 +25,10 @@ export function bindReportPreview(selectedSession: () => string | null): void {
       `${count} ${count === 1 ? "image" : "images"} ${images.checked ? "included" : "omitted"}. Captions are included.`;
     try {
       source.textContent = renderMarkdownReport(snapshot, { includeImages: images.checked }).markdown;
-      save.disabled = false;
+      saveZip.disabled = savePdf.disabled = false;
     } catch {
       source.textContent = "";
-      save.disabled = true;
+      saveZip.disabled = savePdf.disabled = true;
       status.textContent = "Could not prepare this report. Check the image choice or retry the preview.";
       retry.hidden = false;
     }
@@ -37,7 +38,7 @@ export function bindReportPreview(selectedSession: () => string | null): void {
     const generation = ++request;
     snapshot = null;
     preview.hidden = retry.hidden = true;
-    save.disabled = true;
+    saveZip.disabled = savePdf.disabled = true;
     status.textContent = "Loading report…";
     try {
       const result = await window.sessionTape.previewMarkdownReport(id);
@@ -82,14 +83,15 @@ export function bindReportPreview(selectedSession: () => string | null): void {
     snapshot = null;
     source.textContent = "";
   });
-  save.addEventListener("click", async () => {
-    if (!snapshot || saving || save.disabled) return;
+  async function save(button: HTMLButtonElement): Promise<void> {
+    if (!snapshot || saving || button.disabled) return;
     const { session, counts } = snapshot;
     saving = true;
-    save.disabled = images.disabled = cancel.disabled = true;
+    saveZip.disabled = savePdf.disabled = images.disabled = cancel.disabled = true;
     status.textContent = "Saving report…";
     try {
-      const result = await window.sessionTape.exportMarkdownZip(session.id, images.checked, counts.originalEvents + counts.amendments);
+      const exportReport = button === savePdf ? window.sessionTape.exportReportPdf : window.sessionTape.exportMarkdownZip;
+      const result = await exportReport(session.id, images.checked, counts.originalEvents + counts.amendments);
       if (!result.ok) { status.textContent = result.error; return; }
       if (result.value.status === "changed") {
         await load(session.id, "This session changed. Review the updated report before saving.");
@@ -106,9 +108,11 @@ export function bindReportPreview(selectedSession: () => string | null): void {
       cancel.disabled = false;
       if (dialog.open && snapshot) {
         images.disabled = snapshot.counts.attachments === 0;
-        save.disabled = !retry.hidden;
-        if (!save.disabled) save.focus();
+        saveZip.disabled = savePdf.disabled = !retry.hidden;
+        if (!button.disabled) button.focus();
       }
     }
-  });
+  }
+  saveZip.addEventListener("click", () => void save(saveZip));
+  savePdf.addEventListener("click", () => void save(savePdf));
 }

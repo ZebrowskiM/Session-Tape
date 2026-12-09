@@ -64,8 +64,8 @@ test("keyboard preview and saved ZIP agree across image choices, cancellation an
     dialog.showSaveDialog = async () => choices.shift();
   }, output);
   const sessions = page.locator("#session-filter");
-  const open = page.getByRole("button", { name: "Export Markdown report…" });
-  const modal = page.getByRole("dialog", { name: "Export Markdown report" });
+  const open = page.getByRole("button", { name: "Export session report…" });
+  const modal = page.getByRole("dialog", { name: "Export session report" });
   const save = modal.getByRole("button", { name: "Save ZIP…" });
   const images = modal.getByLabel("Include images");
   const source = modal.locator("pre");
