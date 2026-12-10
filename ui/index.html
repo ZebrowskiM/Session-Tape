@@ -101,7 +101,7 @@
       <p id="timeline-status" role="status"></p>
       <button type="button" id="timeline-retry" class="quiet" hidden>Retry timeline</button>
       <div id="timeline-player" hidden>
-        <button type="button" id="export-report" class="quiet">Export Markdown report…</button>
+        <button type="button" id="export-report" class="quiet">Export session report…</button>
         <span id="report-result" role="status"></span>
         <div class="replay-viewer">
           <p id="timeline-event" class="note-meta"></p>
@@ -125,7 +125,7 @@
     </section>
   </main>
   <dialog id="report-dialog" aria-labelledby="report-heading">
-    <h2 id="report-heading" tabindex="-1" autofocus>Export Markdown report</h2>
+    <h2 id="report-heading" tabindex="-1" autofocus>Export session report</h2>
     <div id="report-preview" hidden>
       <p id="report-title"></p>
       <dl class="session-clocks" aria-label="Report contents">
@@ -144,6 +144,7 @@
       <button type="button" class="quiet" id="report-cancel">Cancel</button>
       <button type="button" class="quiet" id="report-retry" hidden>Retry preview</button>
       <button type="button" id="report-save" disabled>Save ZIP…</button>
+      <button type="button" id="report-save-pdf" disabled>Save PDF…</button>
     </div>
   </dialog>
   <dialog id="search-detail" aria-labelledby="detail-heading">

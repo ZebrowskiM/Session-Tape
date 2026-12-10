@@ -222,15 +222,20 @@ if (!app.requestSingleInstanceLock()) {
       if (win !== windows.get("archive")) throw new InputError("Preview reports from the archive window.");
       return db.reportSnapshot(id);
     });
-    register("report:export-markdown", async (input, win) => {
-      if (win !== windows.get("archive")) throw new InputError("Export reports from the archive window.");
-      const { exportMarkdownZip } = await import("./report-zip");
-      return exportMarkdownZip(db, input, () => dialog.showSaveDialog(win, {
-        title: "Save Markdown report", defaultPath: "session-report.zip",
-        filters: [{ name: "ZIP archive", extensions: ["zip"] }],
-        properties: ["showOverwriteConfirmation", "createDirectory"],
-      }));
-    });
+    for (const format of ["markdown", "pdf"] as const) {
+      register(`report:export-${format}`, async (input, win) => {
+        if (win !== windows.get("archive")) throw new InputError("Export reports from the archive window.");
+        const pdf = format === "pdf";
+        const extension = pdf ? "pdf" : "zip";
+        const chooseDestination = () => dialog.showSaveDialog(win, {
+          title: pdf ? "Save PDF report" : "Save Markdown report", defaultPath: `session-report.${extension}`,
+          filters: [{ name: pdf ? "PDF document" : "ZIP archive", extensions: [extension] }],
+          properties: ["showOverwriteConfirmation", "createDirectory"],
+        });
+        const save = pdf ? (await import("./report-pdf")).exportReportPdf : (await import("./report-zip")).exportMarkdownZip;
+        return save(db, input, chooseDestination);
+      });
+    }
     register("session:start", title => db.start(title), "archive");
     register("session:phase", input => db.changePhase(input), "phase");
     register("session:break", input => db.startBreak(input), "phase");

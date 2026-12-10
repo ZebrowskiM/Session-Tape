@@ -4,6 +4,7 @@ import type { NoteDraft, SessionTape } from "./contracts";
 const bridge: SessionTape = {
   previewMarkdownReport: sessionId => ipcRenderer.invoke("report:preview-markdown", sessionId),
   exportMarkdownZip: (sessionId, includeImages, expectedEventCount) => ipcRenderer.invoke("report:export-markdown", { sessionId, includeImages, expectedEventCount }),
+  exportReportPdf: (sessionId, includeImages, expectedEventCount) => ipcRenderer.invoke("report:export-pdf", { sessionId, includeImages, expectedEventCount }),
   getDataLocation: () => ipcRenderer.invoke("app:data-location"),
   prepareImage: (sessionId, bytes) => ipcRenderer.invoke("image:prepare", { sessionId, bytes }),
   discardImage: id => ipcRenderer.invoke("image:discard", id),

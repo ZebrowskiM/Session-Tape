@@ -49,6 +49,8 @@ test("the archive export bridge uses the native dialog destination and reports c
   assert.deepEqual(await panel.evaluate(id => window.sessionTape.previewMarkdownReport(id), sessionId),
     { ok: false, error: "Preview reports from the archive window." });
   assert.deepEqual(await save(panel), { ok: false, error: "Export reports from the archive window." });
+  assert.deepEqual(await panel.evaluate(id => window.sessionTape.exportReportPdf(id, false), sessionId),
+    { ok: false, error: "Export reports from the archive window." });
   assert.deepEqual(await save(archive), { ok: true, value: { status: "canceled" } });
   assert.equal(await readFile(filePath, "utf8"), "previous report");
   assert.deepEqual(await save(archive), { ok: true, value: { status: "saved", fileName: "selected.zip" } });

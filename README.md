@@ -64,7 +64,7 @@ Drag the elapsed-time slider to seek and pause. A seek includes all events at th
 
 Set **Show** to **Changes after finish** to browse corrections and late notes together. Search their text or reason, then choose **Open correction** or **Open late note** to jump to that change in the timeline.
 
-Choose **Export Markdown report…** in a finished session’s timeline to check the event, note, and amendment counts. Expand **Preview report.md** to read the export. Images are omitted by default. Select **Include images** to bundle them with their captions, then choose **Save ZIP…**. A reader can extract the ZIP and open `report.md` without Session Tape.
+Choose **Export session report…** in a finished session’s timeline to review the event, note, and amendment counts. **Preview report.md** shows the Markdown text. Captions are always included. Select **Include images** to include the pictures too. Choose **Save PDF…** for a paginated document with clickable correction links, or **Save ZIP…** for Markdown and its image files. Both formats can be read offline.
 
 An ≈ marker means the archive lacks a recorded elapsed offset. Replay estimates its position from saved timestamps, bounded by neighboring recorded offsets and event order. These estimates are for navigation only. Session clock totals are stored separately.
 

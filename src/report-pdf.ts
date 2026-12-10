@@ -3,6 +3,8 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { SessionReportSnapshot } from "./contracts";
+import { InputError } from "./input-error";
+import { saveReport, type ChooseReportDestination } from "./report-export";
 import { readReportImage } from "./report-image";
 import { renderPrintDocument } from "./report-print";
 import type { Store } from "./store";
@@ -85,4 +87,14 @@ export async function renderReportPdf(report: SessionReportSnapshot, includeImag
     jobs.delete(job);
     if (!win.isDestroyed()) win.destroy();
   }
+}
+
+export function exportReportPdf(db: Pick<Store, "reportSnapshot" | "noteImage">, input: unknown, chooseDestination: ChooseReportDestination) {
+  return saveReport(db, input, ".pdf", chooseDestination, async (file, snapshot, includeImages) => {
+    const pdf = await renderReportPdf(snapshot, includeImages, db);
+    await file.writeFile(pdf);
+    if (!pdf.length || (await file.stat()).size !== pdf.length) {
+      throw new InputError("The complete PDF could not be written. Check free space and try again.");
+    }
+  });
 }

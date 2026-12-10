@@ -256,6 +256,7 @@ export type ReportExportResult = { status: "canceled" } | { status: "changed" } 
 export interface SessionTape {
   previewMarkdownReport(sessionId: string): Promise<Reply<SessionReportSnapshot>>;
   exportMarkdownZip(sessionId: string, includeImages: boolean, expectedEventCount?: number): Promise<Reply<ReportExportResult>>;
+  exportReportPdf(sessionId: string, includeImages: boolean, expectedEventCount?: number): Promise<Reply<ReportExportResult>>;
   getDataLocation(): Promise<Reply<string>>;
   prepareImage(sessionId: string, bytes: Uint8Array): Promise<Reply<{ id: string; preview: string }>>;
   discardImage(id: string): Promise<Reply<void>>;
