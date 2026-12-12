@@ -41,6 +41,8 @@ Keep database access in the main process. When a change affects storage, use a t
 
 Run `npm run test:panel` in a graphical desktop session to check keyboard focus. The tests open temporary archives and cover shared draft autosave, Finish, and keyboard input through break expiry. Let the test keep keyboard focus while it runs.
 
+Run `npm run fixture:pdf-layout` to generate a CSV handoff report with and without its screenshot. The inspection guide shows the expected page breaks and where both correction links should land. [Check PDF layout](docs/pdf-layout.md)
+
 Run `npm run benchmark:search` to measure store lookup and visible search results on 10,000 invented notes. The guide includes a store-only command and steps for measuring typing and cross-window refresh. [Search benchmark](docs/search-benchmark.md)
 
 To run the autosave checks on a desktop package, build it with `npm run package`, set `SESSION_TAPE_PACKAGED_EXECUTABLE` to the full path of its executable, and run `node --test test/desktop/draft-autosave.test.cjs`. Run `node --test test/desktop/timeline.test.cjs` with the same setting to exercise replay in the packaged archive.

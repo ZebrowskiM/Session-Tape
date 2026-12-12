@@ -1,13 +1,11 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { randomUUID } = require("node:crypto");
-const { mkdtemp, rm } = require("node:fs/promises");
+const { mkdtemp, rm, writeFile } = require("node:fs/promises");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
-const sharp = require("sharp");
 const { _electron } = require("playwright-core");
-const { Store } = require("../../dist/store.js");
-const { prepareImage } = require("../../dist/note-image.js");
+const { checkPdfLayout, missingPopplerTools } = require("../fixtures/check-pdf-layout.cjs");
+const { csvLayoutFixture } = require("../fixtures/pdf-layout.cjs");
 
 test("the hidden print window produces paginated PDFs with internal links and optional verified images", async t => {
   const profile = await mkdtemp(join(tmpdir(), "st-report-pdf-"));
@@ -21,20 +19,7 @@ test("the hidden print window produces paginated PDFs with internal links and op
     } finally { await rm(profile, { recursive: true, force: true, maxRetries: 3 }); }
   });
 
-  const source = await sharp({ create: { width: 48, height: 32, channels: 3, background: "navy" } }).png().toBuffer();
-  const image = await prepareImage(source);
-  const store = new Store(":memory:");
-  let snapshot;
-  try {
-    store.start("CSV handoff — café");
-    const sessionId = store.snapshot("").active.id;
-    const id = randomUUID();
-    store.addNote({ sessionId, id, body: 'Keep both flagged rows. <img src="https://example.invalid/x">', imageId: image.id }, image);
-    for (let i = 0; i < 16; i++) store.addNote({ sessionId, id: randomUUID(), body: "Checked row " + i });
-    store.finish(sessionId);
-    store.editNote({ id, body: "The blank field was the ship-by date.", reason: "Checked again", expectedUpdatedAt: store.note(id).updatedAt });
-    snapshot = store.reportSnapshot(sessionId);
-  } finally { store.close(); }
+  const { snapshot, image } = await csvLayoutFixture(t);
 
   const packaged = process.env.SESSION_TAPE_PACKAGED_EXECUTABLE;
   app = await _electron.launch({ executablePath: packaged || require("electron"),
@@ -73,10 +58,24 @@ test("the hidden print window produces paginated PDFs with internal links and op
     assert.ok(Array.from(pdf.matchAll(/\/Type \/Page\b/g)).length >= 2);
     assert.match(pdf, /\/Subtype \/Link\b/);
     assert.match(pdf, /\/Dest \/?\(?event-2\b/);
+    assert.match(pdf, /\/Dest \/?\(?event-3\b/);
   }
   assert.match(Buffer.from(result.included, "base64").toString("latin1"), /\/Subtype \/Image\b/);
   assert.doesNotMatch(Buffer.from(result.omitted, "base64").toString("latin1"), /\/Subtype \/Image\b/);
   assert.match(result.error, /image changed or is unavailable/);
   assert.deepEqual(result.windows, Array(3).fill({ hidden: true, sandbox: true, isolated: true, node: false, preload: false }));
   assert.equal(result.remaining, 0);
+  const keep = process.argv.includes("--keep-pdfs");
+  const directory = keep ? await mkdtemp(join(tmpdir(), "session-tape-layout-")) : profile;
+  for (const variant of ["included", "omitted"]) {
+    await writeFile(join(directory, variant + ".pdf"), Buffer.from(result[variant], "base64"));
+  }
+  if (keep) t.diagnostic("Layout PDFs: " + directory);
+  const missing = missingPopplerTools();
+  await t.test("printed ledger, image, corrections and link destinations survive pagination", {
+    skip: missing.length ? "Install Poppler for layout inspection: " + missing.join(", ") : false,
+  }, () => {
+    checkPdfLayout(join(directory, "included.pdf"), true, profile);
+    checkPdfLayout(join(directory, "omitted.pdf"), false, profile);
+  });
 });
