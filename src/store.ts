@@ -5,6 +5,7 @@ import type { AmendmentLink, AmendmentResult, ArchiveQuery, ArchiveSearchQuery, 
 import { saveMigrationSnapshot } from "./migration-snapshot";
 import { migrateSessionEvents, phaseEventKinds, readSessionEvents } from "./session-events";
 import { readSessionReport } from "./report-snapshot";
+import { serializeBackup, type BackupScope, type StageBackupMember } from "./backup-snapshot";
 import type { PreparedImage } from "./note-image";
 import { InputError } from "./input-error";
 export { InputError } from "./input-error";
@@ -336,6 +337,14 @@ export class Store {
   reportSnapshot(rawId: unknown) {
     const sessionId = uuid(rawId);
     return this.transaction("read", () => readSessionReport(this.db, sessionId));
+  }
+
+  backupSnapshot(scope: BackupScope, stage: StageBackupMember) {
+    let selected: BackupScope;
+    if (scope?.kind === "session") selected = { kind: "session", sessionId: uuid(scope.sessionId) };
+    else if (scope?.kind === "archive" && !("sessionId" in scope)) selected = { kind: "archive" };
+    else throw new InputError("Choose an archive or a session to back up.");
+    return this.transaction("read", () => serializeBackup(this.db, selected, stage));
   }
 
   private active(): Session | null {
