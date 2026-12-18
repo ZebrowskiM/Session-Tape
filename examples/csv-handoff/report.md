@@ -3,11 +3,10 @@
 > **Invented data.** Names, order IDs, timestamps and captions below are fictional.
 > They are for onboarding and demos only — not a real customer handoff.
 >
-> **Design preview, not a shipping screenshot.** The snip image referenced here is a
-> concept mock for a future manual-snip attachment (see roadmap). It is **not** a
-> screenshot of an implemented Session Tape feature. Current shipping builds support
-> text notes and version history; snips, linked corrections and Markdown export are
-> still milestones.
+> **Hand-authored sample.** The snip artwork is a **design preview**.
+> Session Tape supports screenshot attachments, linked corrections and
+> Markdown export. This example was written by hand to illustrate the decision
+> and its correction.
 
 ## Session
 
@@ -83,7 +82,7 @@ Do not open the app or other docs to answer those two questions.
 
 ## What this example is for
 
-Contributors and pilot participants can share this file the same way a future
-Markdown export would be shared: one readable artifact that carries the snip
-caption, the keep-both-orders decision, and a separately dated correction with
-working in-report links.
+Use this sample to practice tracing a correction back to its original caption.
+For a handoff from a finished session, choose **Export session report…** and
+then **Save ZIP…** to share the Markdown report. Select **Include images** if
+the recipient needs the screenshots too.
