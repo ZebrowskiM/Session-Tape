@@ -29,7 +29,8 @@ ask for help, record the prompt you gave and mark that step as assisted.
    ship-by dates. Correct yesterday's observation. Show me the original entry
    and explain whether your decision changed.”
 3. **Hand off the report.** “Prepare a report for someone who was absent.
-   Check its contents before sharing. Leave out any unrelated text and images.”
+   Review all the notes in the preview and decide whether to include images
+   before sharing.”
 
 Stop the handoff if the preview contains private material. Record only the
 category of the problem, discard the draft and repeat with invented data.
