@@ -18,7 +18,11 @@
   <main>
     <h1 id="heading">Session archive</h1>
     <section id="archive-location" class="storage-location" aria-labelledby="archive-location-heading">
-      <h2 id="archive-location-heading">Archive location</h2>
+      <div class="row">
+        <h2 id="archive-location-heading">Archive location</h2>
+        <button type="button" class="quiet" id="backup-open">Create backup…</button>
+      </div>
+      <p id="backup-result" role="status"></p>
       <p>Your archive is stored locally on this device. Device-level disk encryption and account protections can help protect data at rest.</p>
       <code id="archive-path" tabindex="0" aria-label="Local archive database path">Loading archive location…</code>
     </section>
@@ -124,6 +128,30 @@
       </div>
     </section>
   </main>
+  <dialog id="backup-dialog" aria-labelledby="backup-heading">
+    <h2 id="backup-heading">Create backup</h2>
+    <label for="backup-scope">What to back up</label>
+    <select id="backup-scope" autofocus></select>
+    <div id="backup-preview" hidden>
+      <p id="backup-selection"></p>
+      <dl class="session-clocks" aria-label="Backup contents">
+        <div><dt>Sessions</dt><dd id="backup-sessions"></dd></div>
+        <div><dt>Original notes</dt><dd id="backup-notes"></dd></div>
+        <div><dt>Images</dt><dd id="backup-images"></dd></div>
+        <div><dt>Text draft</dt><dd id="backup-draft"></dd></div>
+        <div><dt>Clock checkpoint</dt><dd id="backup-checkpoint"></dd></div>
+      </dl>
+      <p id="backup-active"></p>
+      <p class="note-meta">Includes earlier versions, corrections, late notes and saved images. Save pending edits and images first.</p>
+      <p><strong>This ZIP is unencrypted.</strong> Keep it private. Restore support is planned.</p>
+    </div>
+    <p id="backup-status" role="status"></p>
+    <div class="edit-actions">
+      <button type="button" class="quiet" id="backup-cancel">Cancel</button>
+      <button type="button" class="quiet" id="backup-retry" hidden>Retry preview</button>
+      <button type="button" id="backup-save" disabled>Save backup…</button>
+    </div>
+  </dialog>
   <dialog id="report-dialog" aria-labelledby="report-heading">
     <h2 id="report-heading" tabindex="-1" autofocus>Export session report</h2>
     <div id="report-preview" hidden>

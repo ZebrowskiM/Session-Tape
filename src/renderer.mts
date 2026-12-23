@@ -1,5 +1,6 @@
 import type { ArchiveHit, ArchiveSearchQuery, SearchCursor, SearchEvent } from "./contracts";
 import { amendmentTime, element } from "./dom.mjs";
+import { bindBackupPreview } from "./backup-preview.mjs";
 import { bindReportPreview } from "./report-preview.mjs";
 import { sessionTimeline } from "./timeline-view.mjs";
 
@@ -58,6 +59,7 @@ const finishButton = element<HTMLButtonElement>("finish");
 const clearDraft = element<HTMLButtonElement>("clear-draft");
 const notice = element("status");
 let active: import("./contracts").Session | null = null;
+if (!panel) bindBackupPreview(sessionFilter, () => inspectedSession ?? sessionFilter.value);
 if (!panel) bindReportPreview(() => inspectedSession ?? (sessionFilter.value !== active?.id ? sessionFilter.value : null));
 type NoteDraft = import("./contracts").NoteDraft;
 const draftStatus = element("draft-status");
