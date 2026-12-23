@@ -5,7 +5,7 @@ import type { AmendmentLink, AmendmentResult, ArchiveQuery, ArchiveSearchQuery, 
 import { saveMigrationSnapshot } from "./migration-snapshot";
 import { migrateSessionEvents, phaseEventKinds, readSessionEvents } from "./session-events";
 import { readSessionReport } from "./report-snapshot";
-import { serializeBackup, type BackupScope, type StageBackupMember } from "./backup-snapshot";
+import { backupMembers, readBackupPreview, serializeBackup, type BackupScope, type StageBackupMember } from "./backup-snapshot";
 import type { PreparedImage } from "./note-image";
 import { InputError } from "./input-error";
 export { InputError } from "./input-error";
@@ -59,6 +59,14 @@ function uuid(raw: unknown): string {
     throw new InputError("This entry has an invalid ID. Reopen the window and try again.");
   }
   return raw;
+}
+
+function backupScope(raw: unknown): BackupScope {
+  if (raw && typeof raw === "object" && "kind" in raw) {
+    if (raw.kind === "session" && "sessionId" in raw) return { kind: "session", sessionId: uuid(raw.sessionId) };
+    if (raw.kind === "archive" && !("sessionId" in raw)) return { kind: "archive" };
+  }
+  throw new InputError("Choose an archive or a session to back up.");
 }
 
 function draftRevision(raw: unknown): number {
@@ -339,12 +347,36 @@ export class Store {
     return this.transaction("read", () => readSessionReport(this.db, sessionId));
   }
 
+  previewBackup(raw: unknown) {
+    const scope = backupScope(raw);
+    return readBackupPreview(this.db, scope);
+  }
+
   backupSnapshot(scope: BackupScope, stage: StageBackupMember) {
-    let selected: BackupScope;
-    if (scope?.kind === "session") selected = { kind: "session", sessionId: uuid(scope.sessionId) };
-    else if (scope?.kind === "archive" && !("sessionId" in scope)) selected = { kind: "archive" };
-    else throw new InputError("Choose an archive or a session to back up.");
+    const selected = backupScope(scope);
     return this.transaction("read", () => serializeBackup(this.db, selected, stage));
+  }
+
+  // The asynchronous ZIP writer must never hold a transaction on the live editor connection.
+  async streamBackup(scope: BackupScope, expectedRevision: string,
+                     stage: (path: string, bytes: Uint8Array) => Promise<void>) {
+    const selected = backupScope(scope);
+    const path = this.db.location();
+    if (!path) throw new InputError("Backups require an archive on disk.");
+    const reader = new DatabaseSync(path, { readOnly: true });
+    try {
+      reader.exec("BEGIN");
+      if (readBackupPreview(reader, selected).revision !== expectedRevision) return null;
+      using members = backupMembers(reader, selected);
+      let item = members.next();
+      while (!item.done) {
+        await stage(item.value.path, item.value.bytes);
+        item = members.next();
+      }
+      return item.value;
+    } finally {
+      reader.close();
+    }
   }
 
   private active(): Session | null {

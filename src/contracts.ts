@@ -251,9 +251,26 @@ export interface NoteEditInput {
 export type Reply<T> = { ok: true; value: T } | { ok: false; error: string };
 export type View = "archive" | "panel";
 
-export type ReportExportResult = { status: "canceled" } | { status: "changed" } | { status: "saved"; fileName: string };
+export type BackupScope = { kind: "archive" } | { kind: "session"; sessionId: string };
+
+export interface BackupPreview {
+  scope: BackupScope;
+  revision: string;
+  sessions: number;
+  notes: number;
+  images: number;
+  openSession: string | null;
+  draft: "none" | "cleared" | "text";
+  checkpoint: boolean;
+}
+
+export type FileSaveResult = { status: "canceled" } | { status: "changed" } | { status: "saved"; fileName: string };
+
+export type ReportExportResult = FileSaveResult;
 
 export interface SessionTape {
+  previewBackup(scope: BackupScope): Promise<Reply<BackupPreview>>;
+  saveBackup(scope: BackupScope, expectedRevision: string): Promise<Reply<FileSaveResult>>;
   previewMarkdownReport(sessionId: string): Promise<Reply<SessionReportSnapshot>>;
   exportMarkdownZip(sessionId: string, includeImages: boolean, expectedEventCount?: number): Promise<Reply<ReportExportResult>>;
   exportReportPdf(sessionId: string, includeImages: boolean, expectedEventCount?: number): Promise<Reply<ReportExportResult>>;
