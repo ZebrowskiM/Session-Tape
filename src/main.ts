@@ -22,6 +22,7 @@ const page = join(__dirname, "../ui/index.html");
 let miniPanel = false;
 let placement: PanelPlacement;
 let tray: Tray | undefined;
+let savingBackup = false;
 let preparingQuit = false;
 let quitApproved = false;
 const canPositionPanel = process.platform !== "linux" || process.env.XDG_SESSION_TYPE === "x11";
@@ -61,6 +62,7 @@ function showWindow(view: View, mini = false): BrowserWindow {
   let preparingClose = false;
   let closeApproved = false;
   win.on("close", event => {
+    if (view === "archive" && savingBackup) { event.preventDefault(); return; }
     if (closeApproved || quitApproved || win.webContents.isCrashed()) return;
     event.preventDefault();
     if (preparingClose || preparingQuit) return;
@@ -218,6 +220,25 @@ if (!app.requestSingleInstanceLock()) {
     register("archive:snapshot", query => db.snapshot(query));
     register("note:read", id => db.note(id));
     register("session:events", query => db.sessionEvents(query));
+    register("backup:preview", (scope, win) => {
+      if (win !== windows.get("archive")) throw new InputError("Preview backups from the archive window.");
+      return db.previewBackup(scope);
+    });
+    register("backup:save", async (input, win) => {
+      if (win !== windows.get("archive")) throw new InputError("Save backups from the archive window.");
+      if (savingBackup || preparingQuit) throw new InputError("Wait for the current operation to finish.");
+      savingBackup = true;
+      try {
+        const { saveBackup } = await import("./backup-zip");
+        return await saveBackup(db, input, () => dialog.showSaveDialog(win, {
+          title: "Save Session Tape backup", defaultPath: "session-tape-backup.zip",
+          filters: [{ name: "ZIP backup", extensions: ["zip"] }],
+          properties: ["showOverwriteConfirmation", "createDirectory"],
+        }));
+      } finally {
+        savingBackup = false;
+      }
+    });
     register("report:preview-markdown", (id, win) => {
       if (win !== windows.get("archive")) throw new InputError("Preview reports from the archive window.");
       return db.reportSnapshot(id);
@@ -308,6 +329,8 @@ if (!app.requestSingleInstanceLock()) {
     app.quit();
   });
   app.on("before-quit", event => {
+    // Let the writer finish publishing or clean up its private file before exiting.
+    if (savingBackup) { event.preventDefault(); windows.get("archive")?.focus(); return; }
     if (quitApproved || !windows.size) return;
     event.preventDefault();
     if (preparingQuit) return;

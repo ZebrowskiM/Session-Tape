@@ -1,6 +1,6 @@
 # Session Tape backup format v1
 
-This is the format for the planned backup writer and restore reader. A backup preserves the records needed to reopen a session, including prior wording and unfinished work. The example directory contains the exact files that would go inside a ZIP. You can inspect them with a text editor and verify their hashes with Node. [Example manifest](../examples/backup-v1/manifest.json) · [Backup writer #13](https://github.com/ZebrowskiM/Session-Tape/issues/13) · [Restore #14](https://github.com/ZebrowskiM/Session-Tape/issues/14)
+Session Tape writes this format from **Create backup…** in the archive window. In-app restore is planned. A backup preserves the records needed to reopen a session, including prior wording and unfinished work. The example directory contains the exact files that would go inside a ZIP. You can inspect them with a text editor and verify their hashes with Node. [Example manifest](../examples/backup-v1/manifest.json) · [Backup writer #13](https://github.com/ZebrowskiM/Session-Tape/issues/13) · [Restore #14](https://github.com/ZebrowskiM/Session-Tape/issues/14)
 
 ## What a backup contains
 
@@ -18,6 +18,22 @@ A v1 ZIP has one root `manifest.json` and exactly the regular file members it li
 Session members are `sessions/1.json`, `sessions/2.json`, and so on, numbered from one in ascending binary session-ID order within this bundle. These numbers are filenames. The session IDs inside the records are persistent. Image members are `media/<sha256>.png` or `media/<sha256>.jpg`. Multiple attachments with identical saved bytes can share one member while keeping separate attachment IDs.
 
 Compute each length and SHA-256 over the exact **uncompressed bytes** stored for that member, including JSON whitespace and line endings. The manifest describes the other members and has no self-hash. ZIP entry order, compression, and filesystem modification time carry no record meaning. A matching digest checks the contents against the manifest. Authenticating the bundle’s origin would require a fingerprint or signature from a source the reader trusts.
+
+## Preview and publication
+
+The preview reads counts and the presence of draft and checkpoint rows without loading image bytes or sending draft text to the window. Original notes count the rows in `notes`. Late notes and corrections are included in the event history. Image counts refer to attachments, so identical images can take up a single media member.
+
+Save checks the scope, selected sessions, latest event sequences and draft revisions before opening the file picker and again inside the read transaction after the picker returns. A change requires a fresh confirmation. A clock heartbeat can advance an existing checkpoint without invalidating the preview. The ZIP contains the checkpoint at capture.
+
+The [writer](../src/backup-zip.ts) streams one member at a time from a separate read-only SQLite connection into a temporary file beside the destination. It flushes the file, reads the ZIP back, checks the exact member list and verifies each uncompressed length and SHA-256 digest against the captured manifest. It checks the manifest bytes against the original serialization too. Only then does it rename the file into place. Canceling the picker writes nothing. A failed write or verification discards the temporary file and leaves a previous backup intact.
+
+To check a backup independently, extract it into an empty folder and open `manifest.json`. For a single session, match `scope.sessionId` to `sessions/1.json` and confirm only its referenced media appear. Run the command below from the extracted folder to check a session member with Node.
+
+```sh
+node -e "const fs=require('node:fs'), crypto=require('node:crypto'), assert=require('node:assert/strict'); const m=JSON.parse(fs.readFileSync('manifest.json')).members.find(x=>x.path==='sessions/1.json'); const b=fs.readFileSync('sessions/1.json'); assert.equal(b.length,m.byteLength); assert.equal(crypto.createHash('sha256').update(b).digest('hex'),m.sha256); console.log('Session length and digest match.')"
+```
+
+An empty archive contains only `manifest.json` with an empty `members` array. For that case, skip the session check.
 
 ## One session member
 

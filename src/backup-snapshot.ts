@@ -1,10 +1,40 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import type { ReportAttachment } from "./contracts";
+import type { BackupPreview, BackupScope, ReportAttachment } from "./contracts";
 import { InputError } from "./input-error";
 import { readSessionEvents } from "./session-events";
 
-export type BackupScope = { kind: "archive" } | { kind: "session"; sessionId: string };
+export type { BackupScope } from "./contracts";
+
+// Events are append-only. A draft may change without an event, so track its revision too.
+// A heartbeat advances the clock but doesn't change which records the user agreed to include.
+export function readBackupPreview(db: DatabaseSync, scope: BackupScope): BackupPreview {
+  const sql = `SELECT s.id, s.title, s.finished_at, d.revision, d.body = '' AS cleared, c.phase_sequence,
+    (SELECT max(sequence) FROM session_events WHERE session_id = s.id) AS last_event,
+    (SELECT count(*) FROM notes WHERE session_id = s.id) AS notes,
+    (SELECT count(*) FROM notes n JOIN note_images i ON i.note_id = n.id WHERE n.session_id = s.id) AS images
+    FROM sessions s LEFT JOIN note_drafts d ON d.session_id = s.id
+    LEFT JOIN session_checkpoints c ON c.session_id = s.id`;
+  const rows = scope.kind === "session"
+    ? db.prepare(sql + " WHERE s.id = ?").iterate(scope.sessionId)
+    : db.prepare(sql + " ORDER BY s.id").iterate();
+  const revision = createHash("sha256").update(JSON.stringify(scope));
+  const preview: BackupPreview = {
+    scope, revision: "", sessions: 0, notes: 0, images: 0, openSession: null, draft: "none", checkpoint: false,
+  };
+  for (const row of rows) {
+    revision.update(JSON.stringify(row));
+    preview.sessions++;
+    preview.notes += Number(row.notes);
+    preview.images += Number(row.images);
+    if (row.finished_at === null) preview.openSession = row.title as string;
+    if (row.revision !== null) preview.draft = row.cleared ? "cleared" : "text";
+    if (row.phase_sequence !== null) preview.checkpoint = true;
+  }
+  if (scope.kind === "session" && !preview.sessions) throw new InputError("The selected session is unavailable for backup.");
+  preview.revision = revision.digest("hex");
+  return preview;
+}
 
 interface BackupMember {
   path: string;
@@ -26,8 +56,19 @@ export type StageBackupMember = (path: string, bytes: Uint8Array) => undefined;
 
 type Attachment = Omit<ReportAttachment, "byteLength">;
 
-// Store holds a single SQLite read transaction across every session and media member.
 export function serializeBackup(db: DatabaseSync, scope: BackupScope, stage: StageBackupMember): BackupManifest {
+  using members = backupMembers(db, scope);
+  let item = members.next();
+  while (!item.done) {
+    stage(item.value.path, item.value.bytes);
+    item = members.next();
+  }
+  return item.value;
+}
+
+// Store holds a single SQLite read transaction across every session and media member.
+export function* backupMembers(db: DatabaseSync, scope: BackupScope):
+    Generator<{ path: string; bytes: Uint8Array }, BackupManifest> {
   const schema = db.prepare("PRAGMA user_version").get()!;
   const header = "SELECT id, title, started_at AS startedAt, finished_at AS finishedAt FROM sessions";
   const sessions = scope.kind === "session"
@@ -58,7 +99,7 @@ export function serializeBackup(db: DatabaseSync, scope: BackupScope, stage: Sta
       const path = `media/${sha256}.${attachment.mime === "image/png" ? "png" : "jpg"}`;
       if (!media.has(path)) {
         media.set(path, { path, byteLength: bytes.byteLength, sha256 });
-        stage(path, bytes);
+        yield { path, bytes };
       }
       attachments.set(attachment.id, attachment);
     }
@@ -78,7 +119,7 @@ export function serializeBackup(db: DatabaseSync, scope: BackupScope, stage: Sta
     const path = `sessions/${members.length + 1}.json`;
     const sha256 = createHash("sha256").update(bytes).digest("hex");
     members.push({ path, sessionId, byteLength: bytes.byteLength, sha256 });
-    stage(path, bytes);
+    yield { path, bytes };
   }
   if (scope.kind === "session" && !members.length) throw new InputError("The selected session is unavailable for backup.");
   return {

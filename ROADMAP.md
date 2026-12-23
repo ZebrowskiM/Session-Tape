@@ -1,6 +1,6 @@
 # Session Tape roadmap
 
-Session Tape records the decisions behind AI-assisted work. The next product milestone is a portable Markdown report that someone can read without installing the app. The following milestones add PDF, backups and restore, then validate the desktop packages people will use.
+Session Tape records the decisions behind AI-assisted work. The archive can export offline Markdown and PDF reports and write full or single-session backups. The next milestones cover restoring backups and validating desktop packages.
 
 For a first contribution, pick a small issue with an acceptance check. To see work that is open today, use the live queues. [Available first issues](https://github.com/ZebrowskiM/Session-Tape/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22contributor%20task%22%20label%3A%22good%20first%20issue%22%20label%3A%22flow%3Aready%22%20no%3Aassignee) · [All ready contributor tasks](https://github.com/ZebrowskiM/Session-Tape/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22contributor%20task%22%20label%3A%22flow%3Aready%22%20no%3Aassignee) · [Ready tasks on the board](https://github.com/users/ZebrowskiM/projects/5/views/2?filterQuery=is%3Aopen%20label%3A%22contributor%20task%22%20label%3A%22flow%3Aready%22%20no%3Aassignee) · [Status board](https://github.com/users/ZebrowskiM/projects/5/views/2)
 
@@ -25,7 +25,7 @@ Markdown establishes the shared report model. PDF can then use the same content 
 
 ## Backups, restore and data controls
 
-A backup preserves enough state to reopen work in Session Tape. The version 1 specification includes a worked example with a corrected caption and an open draft. The writer, import validator and conflict handling use this format. The archive-location display can be developed separately. [Backup format and fixture](docs/backup-format-v1.md)
+A backup preserves enough state to reopen work in Session Tape. The version 1 specification includes a worked example with a corrected caption and an open draft. The archive window previews and writes this format. Import validation, conflict handling and restore are planned. [Backup format and fixture](docs/backup-format-v1.md)
 
 | Outcome | Small contributions |
 | --- | --- |

@@ -80,6 +80,16 @@ The editor and mini player each remember their own size between launches. On Win
 
 An exclusive fullscreen app can cover the panel. On macOS the panel normally stays in its Space, and a fullscreen app may occupy a different Space. Switch back to the panel’s Space to reach it. On Windows, lock screens and UAC prompts that use the secure desktop temporarily replace the desktop containing the panel. Return to your desktop to continue typing. On Wayland, you can drag the panel by its title bar or use the note editor and session controls in the archive.
 
+### Back up your work
+
+1. In the archive window, choose **Create backup…** beside **Archive location**.
+2. Choose **Entire archive** or one open or finished session. Check the session, note and image counts. The preview identifies the open session and shows whether a saved text draft and clock checkpoint will be included.
+3. Choose **Save backup…** and pick a private location for the ZIP. If a note or draft changes before capture, review the updated preview and save again. Wait for **Saved and verified** before moving the file.
+
+**The ZIP is unencrypted.** A backup includes earlier wording, amendments and all saved images in scope. Search filters do not hide records from a backup. Wait for **Draft text saved** to include your latest draft and save any pending images as notes first. A cleared draft retains its revision with an empty body.
+
+The app checks the saved bytes against the [version 1 manifest](docs/backup-format-v1.md) before replacing any existing file. In-app restore is [planned](https://github.com/ZebrowskiM/Session-Tape/issues/14). Keep your original archive. For a handoff, use **Export session report…** so you can review the report and choose whether to share images.
+
 ## Example: fictional CSV handoff
 
 A readable sample of the longer handoff story — original snip caption, decision to keep both orders, and a separately dated correction — lives in [`examples/csv-handoff/report.md`](examples/csv-handoff/report.md). Open that report alone and identify the decision and the correction (including which earlier event the correction references). All data there is invented. The snip graphic is a **design preview**, not a screenshot of a shipping feature.
@@ -140,7 +150,7 @@ The goal is a reviewable record of human judgment, not an AI detector. Start wit
    - **Optional signing:** Later, add a detached digital signature over the finished bundle. Keep the private key out of the export and verify offline against a public key the recipient trusts independently of the bundle. A key shipped alongside the export is not by itself a trust source. Label untrusted keys separately from invalid signatures.
    - **What this does not prove:** Files remain editable, and a matching digest or valid signature does not prove who wrote a note, that the review happened, that the report is complete, or whether AI was used. An optional [trusted timestamp](https://www.rfc-editor.org/rfc/rfc3161.html) could establish that the bundle existed by a certain time, not when individual entries were made.
 
-[Portable backups](https://github.com/ZebrowskiM/Session-Tape/issues/13) and cross-platform packaging remain on the roadmap.
+[Restoring a backup](https://github.com/ZebrowskiM/Session-Tape/issues/14) and cross-platform packaging remain on the roadmap.
 
 ## License
 

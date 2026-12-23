@@ -2,6 +2,8 @@ import { contextBridge, ipcRenderer } from "electron";
 import type { NoteDraft, SessionTape } from "./contracts";
 
 const bridge: SessionTape = {
+  previewBackup: scope => ipcRenderer.invoke("backup:preview", scope),
+  saveBackup: (scope, expectedRevision) => ipcRenderer.invoke("backup:save", { scope, expectedRevision }),
   previewMarkdownReport: sessionId => ipcRenderer.invoke("report:preview-markdown", sessionId),
   exportMarkdownZip: (sessionId, includeImages, expectedEventCount) => ipcRenderer.invoke("report:export-markdown", { sessionId, includeImages, expectedEventCount }),
   exportReportPdf: (sessionId, includeImages, expectedEventCount) => ipcRenderer.invoke("report:export-pdf", { sessionId, includeImages, expectedEventCount }),
