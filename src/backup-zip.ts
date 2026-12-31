@@ -1,30 +1,12 @@
-import { Reader, Uint8ArrayReader, ZipReader, ZipWriter } from "@zip.js/zip.js";
+import { Uint8ArrayReader, ZipReader, ZipWriter } from "@zip.js/zip.js";
 import { createHash } from "node:crypto";
 import type { FileHandle } from "node:fs/promises";
+import { BackupReader } from "./backup-reader";
 import type { BackupManifest } from "./backup-snapshot";
 import type { FileSaveResult } from "./contracts";
 import { InputError } from "./input-error";
 import { saveFile, type ChooseDestination } from "./save-file";
 import type { Store } from "./store";
-
-// Read the staged ZIP from the same open handle, without buffering the entire archive.
-class BackupReader extends Reader<FileHandle> {
-  constructor(private file: FileHandle, size: number) {
-    super(file);
-    this.size = size;
-  }
-
-  async readUint8Array(index: number, length: number) {
-    const data = new Uint8Array(Math.min(length, this.size - index));
-    let offset = 0;
-    while (offset < data.length) {
-      const { bytesRead } = await this.file.read(data, offset, data.length - offset, index + offset);
-      if (!bytesRead) throw new Error("Truncated backup.");
-      offset += bytesRead;
-    }
-    return data;
-  }
-}
 
 function manifestBytes(manifest: BackupManifest) {
   return Buffer.from(JSON.stringify(manifest, null, 2) + "\n");

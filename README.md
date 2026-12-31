@@ -90,6 +90,8 @@ An exclusive fullscreen app can cover the panel. On macOS the panel normally sta
 
 The app checks the saved bytes against the [version 1 manifest](docs/backup-format-v1.md) before replacing any existing file. In-app restore is [planned](https://github.com/ZebrowskiM/Session-Tape/issues/14). Keep your original archive. For a handoff, use **Export session report…** so you can review the report and choose whether to share images.
 
+To check an existing backup offline from a development checkout, run `npm run build` and then `node dist/check-backup.js "path/to/backup.zip"`. The [read-only checker](docs/backup-format-v1.md#check-a-backup-before-restore) reports session and image counts without opening your archive or extracting the ZIP.
+
 ## Example: fictional CSV handoff
 
 A readable sample of the longer handoff story — original snip caption, decision to keep both orders, and a separately dated correction — lives in [`examples/csv-handoff/report.md`](examples/csv-handoff/report.md). Open that report alone and identify the decision and the correction (including which earlier event the correction references). All data there is invented. The snip graphic is a **design preview**, not a screenshot of a shipping feature.
