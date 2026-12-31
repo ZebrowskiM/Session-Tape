@@ -27,13 +27,40 @@ Save checks the scope, selected sessions, latest event sequences and draft revis
 
 The [writer](../src/backup-zip.ts) streams one member at a time from a separate read-only SQLite connection into a temporary file beside the destination. It flushes the file, reads the ZIP back, checks the exact member list and verifies each uncompressed length and SHA-256 digest against the captured manifest. It checks the manifest bytes against the original serialization too. Only then does it rename the file into place. Canceling the picker writes nothing. A failed write or verification discards the temporary file and leaves a previous backup intact.
 
-To check a backup independently, extract it into an empty folder and open `manifest.json`. For a single session, match `scope.sessionId` to `sessions/1.json` and confirm only its referenced media appear. Run the command below from the extracted folder to check a session member with Node.
+For a backup you created yourself, you can also inspect the files in an empty folder and open `manifest.json`. For a single session, match `scope.sessionId` to `sessions/1.json` and confirm only its referenced media appear. Run the command below from the extracted folder to check a session member with Node.
 
 ```sh
 node -e "const fs=require('node:fs'), crypto=require('node:crypto'), assert=require('node:assert/strict'); const m=JSON.parse(fs.readFileSync('manifest.json')).members.find(x=>x.path==='sessions/1.json'); const b=fs.readFileSync('sessions/1.json'); assert.equal(b.length,m.byteLength); assert.equal(crypto.createHash('sha256').update(b).digest('hex'),m.sha256); console.log('Session length and digest match.')"
 ```
 
 An empty archive contains only `manifest.json` with an empty `members` array. For that case, skip the session check.
+
+## Check a backup before restore
+
+From a development checkout with dependencies installed, run the checker on the ZIP itself.
+
+```sh
+npm run build
+node dist/check-backup.js "path/to/backup.zip"
+```
+
+A successful check exits with code 0 and reports the number of sessions, unfinished sessions and distinct image files. A failed check exits with code 1 and gives a reason. The checker keeps note text, titles, draft contents and image data out of the output. Keep the original archive even if the check passes. Anyone who can replace a file can also replace its manifest and hashes.
+
+The [reader](../src/backup-stage.ts) opens a single file read-only. It accepts regular, unencrypted ZIP members stored directly or compressed with Deflate. It checks the inventory before expanding members, verifies lengths, CRCs and SHA-256 digests, then checks [session history and references](../src/backup-record.ts) and decodes each distinct image. This release understands backup format 1, source schema 11 and event payload version 1. A successful result holds the validated records and media in memory, so later steps can use that same snapshot after the file is closed. The checker never extracts files or opens SQLite.
+
+These limits bound the amount of data staged in memory. They apply to the checker. The writer can produce larger backups.
+
+| Input | Maximum |
+| --- | --- |
+| ZIP file | 272 MiB |
+| Entries, including the manifest | 10,000 |
+| Single ZIP reader request, including the central directory | 8 MiB |
+| All expanded members, including the manifest | 256 MiB |
+| All expanded JSON combined | 64 MiB |
+| Manifest / one session | 4 MiB / 32 MiB |
+| Each saved PNG or JPEG | 20 MiB and 32 million pixels |
+
+If a full backup exceeds these limits, keep it and try creating single-session backups from the original archive. A size rejection alone does not indicate corruption. [Planning conflicts](https://github.com/ZebrowskiM/Session-Tape/issues/54) and [restoring records](https://github.com/ZebrowskiM/Session-Tape/issues/55) are planned separately.
 
 ## One session member
 
@@ -68,5 +95,3 @@ node -e "const fs=require('node:fs'); const crypto=require('node:crypto'); const
 ```
 
 Run `node --test test/backup-format.test.cjs` to check the example files and follow the correction and checkpoint links. The full `npm test` suite also rebuilds both sessions through the store, compares every member byte and manifest digest, and captures both scopes while a separate SQLite connection commits new work. The store stages one member at a time and returns the manifest after the entire read succeeds. If staging fails, the bundle writer must discard the staged members. [Serializer](../src/backup-snapshot.ts) · [Snapshot tests](../test/backup-snapshot.test.cjs)
-
-A restore reader also needs to reject unsupported format or payload versions, unsafe or duplicate paths, unlisted or missing members, excessive expanded sizes, inconsistent image dimensions, and broken session references before it writes any live data. [Staging and validation #53](https://github.com/ZebrowskiM/Session-Tape/issues/53)
